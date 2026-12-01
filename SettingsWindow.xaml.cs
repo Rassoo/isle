@@ -371,12 +371,35 @@ public partial class SettingsWindow : Window
     {
         if (_filter != null) return;
         var pill = _island.PillElement;
+        // a fixed window onto the pill, centred on it: the brush must not follow the pill's changing outline
+        // (waves, glow), or the preview jumps around with every frame
+        const double W = 620, H = 100;
+        var brush = new VisualBrush(pill) { Stretch = Stretch.Fill, ViewboxUnits = BrushMappingMode.Absolute, AutoLayoutContent = false };
+        double shownCx = double.NaN;
+        void Frame()
+        {
+            double w = pill.RenderSize.Width;
+            if (w < 4) return;
+            // the brush draws the pill where it sits inside its window, so its own offset counts
+            var off = VisualTreeHelper.GetOffset(pill);
+            double cx = Math.Round(off.X + w / 2);
+            if (Math.Abs(cx - shownCx) < 1) return;              // only when the pill really changed size
+            shownCx = cx;
+            brush.Viewbox = new Rect(cx - W / 2, off.Y - 2, W, H);
+        }
+        Frame();
+        // the pill can change size without telling this window; a light check keeps the frame on it
+        var tick = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        tick.Tick += (_, _) => Frame();
+        tick.Start();
+        SizeChangedEventHandler follow = (_, _) => Frame();
+        pill.SizeChanged += follow;
         var mirror = new System.Windows.Shapes.Rectangle
         {
-            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Height = 96,
-            Fill = new VisualBrush(pill) { Stretch = Stretch.None, AlignmentX = AlignmentX.Center, AlignmentY = AlignmentY.Top }
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Width = W, Height = H, Fill = brush,
+            SnapsToDevicePixels = true
         };
-        mirror.SetBinding(WidthProperty, new System.Windows.Data.Binding("ActualWidth") { Source = pill, Converter = new PlusConverter(60) });
+        mirror.Unloaded += (_, _) => { pill.SizeChanged -= follow; tick.Stop(); };
         var wall = new LinearGradientBrush(Color.FromRgb(0x1E, 0x2A, 0x5A), Color.FromRgb(0x6B, 0x2E, 0x7A), new Point(0, 0), new Point(1, 1));
         var grid = new Grid { Height = 112 };
         grid.Children.Add(mirror);
@@ -568,13 +591,12 @@ public partial class SettingsWindow : Window
         Dropdown("Monitor", "If it gets disconnected the island moves to the main monitor",
             () =>
             {
-                var list = new List<(string, string)> { ("Main monitor", "-1") };
+                var list = new List<(string, string)> { (L("Main monitor"), "") };
                 var mons = Native.Monitors();
-                for (int i = 0; i < mons.Count; i++)
-                    list.Add(($"Monitor {i + 1} · {mons[i].Right - mons[i].Left}×{mons[i].Bottom - mons[i].Top}{(mons[i].Primary ? " (main)" : "")}", i.ToString()));
+                for (int i = 0; i < mons.Count; i++) list.Add((MonLabel(mons[i], i), mons[i].Name));
                 return list;
             },
-            () => S.MonitorIndex.ToString(), v => S.MonitorIndex = int.Parse(v));
+            () => S.MonitorDevice ?? "", v => { S.MonitorDevice = v; S.MonitorIndex = -1; });
         SliderRow("Position along the top edge", "0 is the centre; minus moves left, plus moves right", -100, 100,
             () => S.Offset, v => S.Offset = (int)Math.Round(v), v => $"{Math.Round(v)} %");
         Toggle("Below the taskbar if it's at the top", "The island sits under the taskbar instead of covering its buttons",
@@ -596,8 +618,10 @@ public partial class SettingsWindow : Window
             () => !S.HideFromCapture, v => S.HideFromCapture = !v);
         Toggle("Hide in fullscreen apps", "Games, videos, presentations — it comes back when you leave them",
             () => S.HideOnFullscreen, v => S.HideOnFullscreen = v);
-        Toggle("Draw with the graphics card", "Off: the NVIDIA overlay doesn't mistake Isle for a game and doesn't take your next click. Applies after restarting Isle.",
-            () => S.GpuDrawing, v => S.GpuDrawing = v);
+        Seg("Drawing", "Processor: the NVIDIA overlay never mistakes Isle for a game. Island on the graphics card (test): smoother waves and animations, everything else stays on the processor. Applies after restarting Isle.",
+            new[] { ("Processor", "cpu"), ("Island on the graphics card", "pill"), ("Everything on the graphics card", "all") },
+            () => S.GpuDrawing ? "all" : S.PillGpu ? "pill" : "cpu",
+            v => { S.GpuDrawing = v == "all"; S.PillGpu = v == "pill"; }, below: true);
 
         Group("Opening and closing");
         SliderRow("Open delay", "How long to hold the cursor on the island before it opens", 0, 800,
@@ -617,19 +641,165 @@ public partial class SettingsWindow : Window
     private void MonitorsSection()
     {
         Header("Monitors", "Brightness of each screen is on the Control tab.");
+        Group("Arrangement");
+        MonitorArrangement();
+        Toggle("Smooth mouse between screens", "Screens of different sizes: the pointer crosses by proportion — top to top, bottom to bottom — instead of jumping or getting stuck where the smaller screen ends",
+            () => S.SmoothMouse, v => S.SmoothMouse = v);
+        if (Native.Monitors().Count < 2) return;      // the switcher needs a second screen
         Group("Input switcher");
-        Toggle("Monitor switcher", "A small second island on the other screen that switches a monitor between PC and PS5 (HDMI / DisplayPort). Right-click an input to rename it.",
+        Toggle("Monitor switcher", "A small second island on the other screen that switches a monitor between the PC and another device — a console, a laptop (HDMI / DisplayPort). Right-click an input to rename it.",
             () => S.MonitorSwitcher, v => S.MonitorSwitcher = v);
         Dropdown("Switcher sits on", null,
             () =>
             {
                 var list = new List<(string, string)> { ("The other monitor", "") };
                 var mons = Native.Monitors();
-                for (int i = 0; i < mons.Count; i++)
-                    list.Add(($"Monitor {i + 1} · {mons[i].Right - mons[i].Left}×{mons[i].Bottom - mons[i].Top}", mons[i].Name));
+                for (int i = 0; i < mons.Count; i++) list.Add((MonLabel(mons[i], i), mons[i].Name));
                 return list;
             },
             () => S.SwitcherMonitor, v => S.SwitcherMonitor = v);
+    }
+
+    /// <summary>"VG27A · 2560×1440 (main)" — the monitor's own name when Windows knows it.</summary>
+    private string MonLabel(Native.MonitorInfo m, int i)
+    {
+        DisplayLayout.FriendlyNames().TryGetValue(@"\\.\" + m.Name, out var fn);
+        var name = string.IsNullOrWhiteSpace(fn) ? $"{L("Monitor")} {i + 1}" : fn;
+        return $"{name} · {m.Right - m.Left}×{m.Bottom - m.Top}" + (m.Primary ? " " + L("(main)") : "");
+    }
+
+    private List<DisplayLayout.Display> _arr;
+
+    /// <summary>
+    /// The screens as blocks, like Windows' own arrangement but easier: drag a screen, it snaps to the edges and lines up
+    /// (tops, centres or bottoms) with its neighbours. Apply moves the real screens.
+    /// </summary>
+    private void MonitorArrangement()
+    {
+        if (!Matches("Arrangement", "screens monitors position drag align")) return;
+        _arr ??= DisplayLayout.Get();
+        if (_arr.Count < 2)
+        {
+            Row("Arrangement", "One screen is connected — nothing to arrange. With a second one, its place shows here.", null);
+            return;
+        }
+        const double CW = 560, CH = 210;
+        var canvas = new Canvas { Width = CW, Height = CH, ClipToBounds = true, Background = Brushes.Transparent };
+        double scale = 1, ox = 0, oy = 0;
+
+        void Layout()
+        {
+            int minX = _arr.Min(d => d.X), minY = _arr.Min(d => d.Y), maxX = _arr.Max(d => d.X + d.W), maxY = _arr.Max(d => d.Y + d.H);
+            scale = Math.Min((CW - 40) / Math.Max(1, maxX - minX), (CH - 30) / Math.Max(1, maxY - minY));
+            ox = (CW - (maxX - minX) * scale) / 2 - minX * scale;
+            oy = (CH - (maxY - minY) * scale) / 2 - minY * scale;
+        }
+
+        void Draw()
+        {
+            canvas.Children.Clear();
+            for (int i = 0; i < _arr.Count; i++)
+            {
+                var d = _arr[i];
+                var info = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+                info.Children.Add(new TextBlock { Text = (i + 1).ToString(), FontSize = 20, FontWeight = FontWeights.Bold, HorizontalAlignment = HorizontalAlignment.Center });
+                info.Children.Add(new TextBlock { Text = d.Name, FontSize = 11.5, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
+                info.Children.Add(new TextBlock { Text = $"{d.W}×{d.H}" + (d.Primary ? " · " + L("main") : ""), FontSize = 10.5, Foreground = Dim, HorizontalAlignment = HorizontalAlignment.Center });
+                var b = new Border
+                {
+                    Width = d.W * scale - 4, Height = d.H * scale - 4, CornerRadius = new CornerRadius(8), Cursor = Cursors.SizeAll,
+                    Background = new SolidColorBrush(Color.FromArgb(0x30, 0x7C, 0x83, 0xF5)), BorderBrush = d.Primary ? Accent : new SolidColorBrush(Color.FromArgb(0x55, 255, 255, 255)),
+                    BorderThickness = new Thickness(d.Primary ? 2 : 1), Child = new Viewbox { Child = info, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly, Margin = new Thickness(6) }
+                };
+                Canvas.SetLeft(b, ox + d.X * scale + 2); Canvas.SetTop(b, oy + d.Y * scale + 2);
+                var dd = d;
+                Point start = default; int sx = 0, sy = 0;
+                b.MouseLeftButtonDown += (_, e) => { start = e.GetPosition(canvas); sx = dd.X; sy = dd.Y; b.CaptureMouse(); e.Handled = true; };
+                b.MouseMove += (_, e) =>
+                {
+                    if (!b.IsMouseCaptured) return;
+                    var p = e.GetPosition(canvas);
+                    dd.X = sx + (int)Math.Round((p.X - start.X) / scale);
+                    dd.Y = sy + (int)Math.Round((p.Y - start.Y) / scale);
+                    Canvas.SetLeft(b, ox + dd.X * scale + 2); Canvas.SetTop(b, oy + dd.Y * scale + 2);
+                };
+                b.MouseLeftButtonUp += (_, _) =>
+                {
+                    if (!b.IsMouseCaptured) return;
+                    b.ReleaseMouseCapture();
+                    Snap(dd);
+                    Layout(); Draw();
+                };
+                canvas.Children.Add(b);
+            }
+        }
+
+        // a dropped screen touches its nearest neighbour and lines up with it when it's close
+        void Snap(DisplayLayout.Display d)
+        {
+            var others = _arr.Where(o => o != d).ToList();
+            var near = others.OrderBy(o => Gap(d, o)).First();
+            double cx = d.X + d.W / 2.0, cy = d.Y + d.H / 2.0, ncx = near.X + near.W / 2.0, ncy = near.Y + near.H / 2.0;
+            int pull = (int)(28 / scale);
+            if (Math.Abs(cx - ncx) / (d.W + near.W) > Math.Abs(cy - ncy) / (d.H + near.H))
+            {
+                d.X = cx < ncx ? near.X - d.W : near.X + near.W;           // side by side
+                foreach (var t in new[] { near.Y, near.Y + near.H - d.H, near.Y + (near.H - d.H) / 2 })
+                    if (Math.Abs(d.Y - t) <= pull) { d.Y = t; break; }
+                d.Y = Math.Clamp(d.Y, near.Y - d.H + 1, near.Y + near.H - 1);
+            }
+            else
+            {
+                d.Y = cy < ncy ? near.Y - d.H : near.Y + near.H;           // one above the other
+                foreach (var t in new[] { near.X, near.X + near.W - d.W, near.X + (near.W - d.W) / 2 })
+                    if (Math.Abs(d.X - t) <= pull) { d.X = t; break; }
+                d.X = Math.Clamp(d.X, near.X - d.W + 1, near.X + near.W - 1);
+            }
+        }
+        static double Gap(DisplayLayout.Display a, DisplayLayout.Display b)
+        {
+            double dx = Math.Max(0, Math.Max(a.X - (b.X + b.W), b.X - (a.X + a.W)));
+            double dy = Math.Max(0, Math.Max(a.Y - (b.Y + b.H), b.Y - (a.Y + a.H)));
+            return dx + dy + Math.Abs(a.X + a.W / 2.0 - b.X - b.W / 2.0) * 0.001;
+        }
+
+        void Align(string how)
+        {
+            var main = _arr.FirstOrDefault(d => d.Primary) ?? _arr[0];
+            foreach (var d in _arr.Where(d => d != main))
+            {
+                bool sideBySide = d.X >= main.X + main.W - 2 || d.X + d.W <= main.X + 2;
+                if (!sideBySide) continue;
+                d.Y = how switch { "top" => main.Y, "bottom" => main.Y + main.H - d.H, _ => main.Y + (main.H - d.H) / 2 };
+            }
+            Layout(); Draw();
+        }
+
+        Layout(); Draw();
+        var buttons = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
+        Button B(string t, Action a, bool primary = false)
+        {
+            var b = SmallButton(t, a);
+            b.Margin = new Thickness(0, 0, 6, 0);
+            if (primary) b.Background = Accent;
+            return b;
+        }
+        buttons.Children.Add(B("Line up tops", () => Align("top")));
+        buttons.Children.Add(B("Centres", () => Align("centre")));
+        buttons.Children.Add(B("Bottoms", () => Align("bottom")));
+        buttons.Children.Add(B("Undo changes", () => { _arr = DisplayLayout.Get(); Layout(); Draw(); }));
+        buttons.Children.Add(B("Apply", () =>
+        {
+            bool ok = DisplayLayout.Apply(_arr);
+            _arr = DisplayLayout.Get();
+            Layout(); Draw();
+            _island.Notify(ok ? "ok" : "error", ok ? L("Screens arranged") : L("Windows didn't accept this arrangement"), null);
+        }, true));
+        var panel = new StackPanel();
+        panel.Children.Add(new TextBlock { Text = L("Drag the screens where they stand on your desk. They snap together and line up."), Foreground = Dim, FontSize = 12, Margin = new Thickness(2, 0, 0, 8), TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(new Border { Background = new SolidColorBrush(Color.FromArgb(0x12, 255, 255, 255)), CornerRadius = new CornerRadius(12), Child = canvas, HorizontalAlignment = HorizontalAlignment.Left });
+        panel.Children.Add(buttons);
+        Block(panel);
     }
 
     private static readonly (string Action, string Title, string Desc, string Group)[] HotkeyRows =
@@ -788,12 +958,16 @@ public partial class SettingsWindow : Window
         Group("Notifications from apps");
         Toggle("Show notifications in the island", "Telegram, Discord, WhatsApp, Outlook… as a card in the pill, with the sender's picture. Click the card to open the app.",
             () => S.Notifications, v => S.Notifications = v);
+        Toggle("Calls as a card that waits", "Telegram, WhatsApp, Teams… — a green card until you answer in the app. Discord and Telegram show calls this way only when they use Windows notifications (see below).",
+            () => S.CallCards, v => S.CallCards = v);
         Toggle("Hide the message text", "Only \"Telegram · new notification\" — nothing private on screen", () => S.NotifyHideText, v => S.NotifyHideText = v);
         SliderRow("How long a notification stays", null, 2, 15, () => S.NotifySeconds, v => S.NotifySeconds = (int)Math.Round(v), v => $"{Math.Round(v)} s");
         TextRow("Apps that stay quiet in the island", "One app name per line, e.g. Discord. The 🔕 button on a card adds the app here.",
             () => string.Join("\n", S.NotifyMuted ?? new()), v => S.NotifyMuted = v.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList(), multiline: true);
         if (_filter == null && S.Notifications && _island.NotificationsStatus is { } st && st != "ok")
             Row("⚠ " + L("Can't read notifications"), st, null);
+        if (_filter == null)
+            Row("Telegram", "In Telegram: Settings → Notifications and sounds → turn on \"Use Windows notifications\". Otherwise Telegram draws its own pop-ups, which Isle can't see.", null);
         if (_filter == null)
             Row("Tip", "Windows still shows its own banner too. To see a message only in the island: Windows Settings → Notifications → the app → turn off \"Show notification banners\" and keep \"Show in notification centre\" on.", null);
         Group("Cards");
@@ -876,12 +1050,18 @@ public partial class SettingsWindow : Window
         TextRow("Screenshot folder", @"Full path, e.g. C:\Users\Name\Desktop. Empty — Pictures\Screenshots\Isle.",
             () => S.ScreenshotFolder, v => S.ScreenshotFolder = v);
         Toggle("Mark up the selection", "After selecting an area: arrow, box, pen, highlighter, blur, text and numbered steps right on it. Enter or ✓ saves; a click without dragging takes the whole monitor.", () => S.AnnotateScreenshots, v => S.AnnotateScreenshots = v);
+        Seg("Little island after a screenshot", "A small island next to the big one: drag the picture into a chat, click to open. Hover keeps it.",
+            new[] { ("Off", "0"), ("5 s", "5"), ("8 s", "8"), ("15 s", "15"), ("30 s", "30"), ("Until closed", "-1") },
+            () => S.ShotPeekSeconds.ToString(), v => S.ShotPeekSeconds = int.Parse(v), below: true);
         Toggle("Recent screenshots on the Shelf", "The last 8 screenshots and recordings: drag one into a chat, click to open, right-click to copy", () => S.RecentShots, v => S.RecentShots = v);
         Group("Screen recording");
         Seg("Frames per second", "60 is smoother for games and animations, 30 makes smaller files", new[] { ("30", "30"), ("60", "60") },
             () => S.RecordFps.ToString(), v => S.RecordFps = int.Parse(v));
+        Seg("Sound", "What the PC plays (music, videos, calls) and/or your microphone",
+            new[] { ("None", "none"), ("PC sound", "pc"), ("Microphone", "mic"), ("PC + microphone", "pcmic") },
+            () => S.RecordAudio, v => S.RecordAudio = v, below: true);
         Toggle("Show the mouse pointer", null, () => S.RecordCursor, v => S.RecordCursor = v);
-        Toggle("Use the Windows Snipping Tool recorder instead", "Records with sound, but in a separate window", () => S.RecordWithSnippingTool, v => S.RecordWithSnippingTool = v);
+        Toggle("Use the Windows Snipping Tool recorder instead", "Opens Windows' own recorder in its window", () => S.RecordWithSnippingTool, v => S.RecordWithSnippingTool = v);
     }
 
     // ---------------- building blocks for the visual sections ----------------
@@ -1058,7 +1238,7 @@ public partial class SettingsWindow : Window
         if (mons.Count == 0) return;
         _wlMonitor ??= (mons.FirstOrDefault(m => m.Primary) ?? mons[0]).Name;
         if (!mons.Any(m => m.Name == _wlMonitor)) _wlMonitor = mons[0].Name;
-        string MonName(Native.MonitorInfo m) => $"{L("Monitor")} {mons.IndexOf(m) + 1} · {m.Right - m.Left}×{m.Bottom - m.Top}" + (m.Primary ? " " + L("(main)") : "");
+        string MonName(Native.MonitorInfo m) => MonLabel(m, mons.IndexOf(m));
 
         Group("Automatic");
         Toggle("Put apps in their place when they open", "Each window is moved once when it appears; you can still move it afterwards",
@@ -1198,8 +1378,6 @@ public partial class SettingsWindow : Window
         Row("Isle", VersionText.Text + " " + L("· your own island for Windows"), null);
         Row(L("Updates"), UpdateStatus(), SmallButton("Check now", () => _ = _island.CheckUpdatesAsync(true)));
         Toggle("Check for updates automatically", "Once a day; a card asks before anything is installed", () => S.AutoUpdate, v => S.AutoUpdate = v);
-        TextRow("Update source", "GitHub repository with Isle releases (owner/name). Leave empty for the default.",
-            () => S.UpdateRepo, v => S.UpdateRepo = v, placeholder: "andrii/isle");
         Row("Data folder", @"Settings, notes, clipboard and shelf — %AppData%\Isle", SmallButton("Open", _island.OpenDataFolder));
 
         Group("Install & move");

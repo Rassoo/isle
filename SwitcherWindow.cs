@@ -68,7 +68,7 @@ public class SwitcherWindow : Window
         _shape.Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 16, ShadowDepth = 3, Direction = 270, Opacity = 0.45 };
         _pill.Children.Add(_shape);
 
-        // compact: ● VG27A · PC
+        // compact: ● monitor · PC
         _compact.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         _compact.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         _compact.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -142,7 +142,7 @@ public class SwitcherWindow : Window
         double dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
         int winW = (int)Math.Round(Width * dpi);
         int x = host.Left + (host.Right - host.Left - winW) / 2;
-        // the main island moved to this screen (the VG27A shows the PS5): sit right next to it, on its left
+        // the main island moved to this screen (that monitor shows a console): sit right next to it, on its left
         bool docked = _island.IslandMonitorLeft() == host.Left;
         _pill.HorizontalAlignment = docked ? HorizontalAlignment.Right : HorizontalAlignment.Center;
         if (docked) x = _island.PillLeftPx() - (int)Math.Round(4 * dpi) - winW;
@@ -198,7 +198,7 @@ public class SwitcherWindow : Window
         Render();
     }
 
-    /// <summary>First time we see a monitor: the input it shows Isle on is "PC". Andrii's PS5 is on the VG27A's HDMI 1.</summary>
+    /// <summary>First time we see a monitor: the input it shows Isle on is "PC". Other inputs get their names from the user.</summary>
     private void SeedLabels()
     {
         bool changed = false;
@@ -207,8 +207,6 @@ public class SwitcherWindow : Window
             string pcKey = Key(m.Name, m.Current.Value);
             if (!_s.MonitorPcInput.ContainsKey(m.Name)) { _s.MonitorPcInput[m.Name] = m.Current.Value; changed = true; }
             if (!_s.InputLabels.ContainsKey(pcKey) && _s.MonitorPcInput[m.Name] == m.Current.Value) { _s.InputLabels[pcKey] = "PC"; changed = true; }
-            if (m.Name.Contains("VG27A", StringComparison.OrdinalIgnoreCase) && !_s.InputLabels.ContainsKey(Key(m.Name, 0x11)))
-            { _s.InputLabels[Key(m.Name, 0x11)] = "PS5"; changed = true; }
         }
         if (changed) _island.SaveSettings();
     }
@@ -251,7 +249,7 @@ public class SwitcherWindow : Window
     private void Render()
     {
         var main = _mons.FirstOrDefault(m => _s.MonitorPcInput.ContainsKey(m.Name) && m.Current != _s.MonitorPcInput[m.Name])
-                   ?? _mons.FirstOrDefault(m => m.Name.Contains("VG27A", StringComparison.OrdinalIgnoreCase))
+                   ?? _mons.FirstOrDefault(m => !m.Lost && m.Inputs?.Count > 1)
                    ?? _mons.LastOrDefault();
         if (main == null)
         {

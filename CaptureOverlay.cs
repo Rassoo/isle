@@ -143,11 +143,14 @@ public class CaptureOverlay : Window
         MouseLeftButtonUp += OnUp;
     }
 
-    public static void SelectArea(string hint, Action<BitmapSource> done, bool annotate = false)
+    public static void SelectArea(string hint, Action<BitmapSource> done, bool annotate = false, Action<BitmapSource> copyText = null)
     {
         var shot = ScreenCapture.Capture(ScreenCapture.VirtualScreen, out var px);
-        new CaptureOverlay(shot, px, false, hint, done, null, annotate).Show();
+        var o = new CaptureOverlay(shot, px, false, hint, done, null, annotate) { _copyText = copyText };
+        o.Show();
     }
+
+    private Action<BitmapSource> _copyText;
 
     /// <summary>Choose an area (or click for a whole monitor) and get it back in screen pixels — for recording.</summary>
     public static void SelectRegion(string hint, Action<Int32Rect> done)
@@ -375,7 +378,9 @@ public class CaptureOverlay : Window
             sp.Children.Add(b);
         }
         sp.Children.Add(Sep());
-        sp.Children.Add(Btn("", "Undo (Ctrl+Z)", Undo));
+        if (_copyText != null)
+            sp.Children.Add(Btn("\uE8C8", "Copy the text in this area", CopyTextAndClose));
+        sp.Children.Add(Btn("\uE7A7", "Undo (Ctrl+Z)", Undo));
         sp.Children.Add(Btn("", "Cancel (Esc)", Close));
         sp.Children.Add(Btn("", "Save (Enter)", Finish, null, new SolidColorBrush(Color.FromRgb(0x0A, 0x84, 0xFF))));
 
@@ -669,6 +674,17 @@ public class CaptureOverlay : Window
         var el = _undo.Pop();
         _marks.Children.Remove(el);
         if (el is Border { Tag: "step" }) _step = Math.Max(0, _step - 1);
+    }
+
+    /// <summary>Reads the text in the selection (Windows' own text recognition) and puts it on the clipboard.</summary>
+    private void CopyTextAndClose()
+    {
+        var pr = PixelRect(_selRect);
+        var crop = new CroppedBitmap(_shot, pr);
+        crop.Freeze();
+        var cb = _copyText;
+        Close();
+        cb?.Invoke(crop);
     }
 
     private void Finish()

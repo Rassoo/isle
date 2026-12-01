@@ -30,10 +30,16 @@ public class ShelfItem
     public bool FromPhone { get; set; }
     public ImageSource IconImage => _icon ??= ShellIcons.Get(FullPath);
     public ImageSource BigIcon => _big ??= ShellIcons.GetLarge(FullPath, 96);
+    /// <summary>Photos and videos show as a rounded picture; other files as their icon.</summary>
+    public bool IsPicture => System.IO.Path.GetExtension(FullPath).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".heic" or ".webp" or ".gif" or ".bmp" or ".mp4" or ".mov";
+    private ImageSource _thumb;
+    public ImageSource Thumb => _thumb ??= Isle.Core.ShellThumbnail.Get(FullPath, 192) ?? BigIcon;
+    public Visibility PictureVis => IsPicture ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility IconVis => IsPicture ? Visibility.Collapsed : Visibility.Visible;
     public string SourceGlyph => FromPhone ? "\uE8EA" : "\uE7F4";
     public Brush SourceBrush => FromPhone ? new SolidColorBrush(Color.FromRgb(0x64, 0xA8, 0xFF)) : new SolidColorBrush(Color.FromRgb(0x8E, 0x8E, 0x93));
     public string AddedText => Added.Date == DateTime.Today ? Added.ToString("HH:mm")
-                             : Added.Date == DateTime.Today.AddDays(-1) ? "yesterday" : Added.ToString("d MMM");
+                             : Added.Date == DateTime.Today.AddDays(-1) ? Isle.Core.Loc.T("yesterday") : Added.ToString("d MMM", Isle.Core.Loc.Culture);
     public string Name => System.IO.Path.GetFileName(FullPath.TrimEnd('\\', '/')) is { Length: > 0 } n ? n : FullPath;
     public string Folder => System.IO.Path.GetDirectoryName(FullPath.TrimEnd('\\', '/')) ?? "";
 }
@@ -122,7 +128,7 @@ public partial class IslandWindow : Window
         else if (_switcher != null) { _switcher.Close(); _switcher = null; }
     }
 
-    /// <summary>Left edges of monitors that are showing another device right now (e.g. the VG27A on the PS5).</summary>
+    /// <summary>Left edges of monitors that are showing another device right now (e.g. a console on HDMI).</summary>
     private readonly HashSet<int> _awayMonitors = new();
 
     /// <summary>Called by the switcher: while a monitor shows the PS5, the island moves to a screen you can see.</summary>
@@ -140,7 +146,10 @@ public partial class IslandWindow : Window
     {
         var mons = Native.Monitors();
         if (mons.Count == 0) return null;
-        var m = _settings.MonitorIndex >= 0 && _settings.MonitorIndex < mons.Count ? mons[_settings.MonitorIndex] : mons.FirstOrDefault(x => x.Primary) ?? mons[0];
+        // by the monitor's device name (stable when screens are added or removed), the older index, or the main screen
+        var m = (!string.IsNullOrEmpty(_settings.MonitorDevice) ? mons.FirstOrDefault(x => x.Name == _settings.MonitorDevice) : null)
+                ?? (_settings.MonitorIndex >= 0 && _settings.MonitorIndex < mons.Count ? mons[_settings.MonitorIndex] : null)
+                ?? mons.FirstOrDefault(x => x.Primary) ?? mons[0];
         if (_awayMonitors.Contains(m.Left))
             m = mons.Where(x => !_awayMonitors.Contains(x.Left)).OrderByDescending(x => x.Primary).FirstOrDefault() ?? m;
         return m;
@@ -226,7 +235,6 @@ public partial class IslandWindow : Window
         }
         if (_settings.Version < 5)
         {
-            if (string.IsNullOrEmpty(_settings.Ps5Ip)) _settings.Ps5Ip = "192.168.1.10";   // Andrii's PS5 (found while pairing)
             _settings.Version = 5;
             Store.Save("settings.json", _settings);
         }
@@ -430,6 +438,14 @@ public partial class IslandWindow : Window
 
         _media.Hidden = () => _settings.HiddenPlayers;
         _media.Changed += () => Dispatcher.InvokeAsync(() => UpdateMedia());
+        _media.PlayersChanged += () => Dispatcher.InvokeAsync(() =>
+        {
+            PlayersCount.Text = PlayersCountC.Text = _media.Players.Count.ToString();
+            PlayersBadge.Visibility = _media.Players.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            // redraw the open list only when something in it changed, and never in the middle of dragging a volume
+            var sig = string.Join("|", _media.Players.Select(p => p.AppId + p.Title + p.Playing + p.Selected + (p.Cover != null)));
+            if (PlayersPanel.Visibility == Visibility.Visible && sig != _playersSig && Mouse.Captured == null) { _playersSig = sig; RenderPlayers(); }
+        });
         _ = _media.InitAsync();
 
         _weather.Changed += () => Dispatcher.InvokeAsync(() => UpdateWeather());
@@ -476,14 +492,14 @@ public partial class IslandWindow : Window
         UpdateCompact();
 
         var cmdKey = HotkeyWorks("CommandBar") ? _settings.Hotkeys["CommandBar"] : null;
-        Alert("ok", L("Isle is running"), cmdKey != null ? $"{cmdKey} — {L("command bar")}" : null, 4);
+        Alert("ok", L("Isle is running"), cmdKey != null ? $"{cmdKey} — {L("command bar")}" : null, 2);
         _tray = new TrayIcon(this);
         CreateShortcuts();
         _ = Dispatcher.InvokeAsync(async () => { await Task.Delay(20000); TrimMemory(); });
         ApplySwitcher();
     }
 
-    private void OnDisplayChanged(object sender, EventArgs e) => Dispatcher.InvokeAsync(() => { PlaceWindow(); ApplySwitcher(); });
+    private void OnDisplayChanged(object sender, EventArgs e) => Dispatcher.InvokeAsync(() => { PlaceWindow(); ApplySwitcher(); ApplyMouseBridge(); });
 
     /// <summary>Top edge of the chosen monitor, centred (or shifted by the "position" setting).</summary>
     public void PlaceWindow()
@@ -716,7 +732,7 @@ public partial class IslandWindow : Window
     private double TabHeight()
     {
         if (TabClip?.IsChecked == true) return 380;
-        if (TabShelf?.IsChecked == true) return 340 + (RecentShotsBox?.Visibility == Visibility.Visible ? 106 : 0);
+        if (TabShelf?.IsChecked == true) return 340 + (RecentShotsBox?.Visibility == Visibility.Visible ? 118 : 0);
         if (TabText?.IsChecked == true) return 360;
         if (TabNotes?.IsChecked == true) return 390;
         if (TabWeather?.IsChecked == true) return 420;
@@ -890,6 +906,7 @@ public partial class IslandWindow : Window
             "device" => ("\uE7FC", Color.FromRgb(0x30, 0xD1, 0x58)),
             "update" => ("\uE898", Color.FromRgb(0x0A, 0x84, 0xFF)),
             "notify" => ("\uE8BD", Color.FromRgb(0x0A, 0x84, 0xFF)),
+            "call" => ("\uE717", Color.FromRgb(0x30, 0xD1, 0x58)),
             "rec" => ("\uE7C8", Color.FromRgb(0xFF, 0x45, 0x3A)),
             _ => ("i", Color.FromRgb(0x0A, 0x84, 0xFF))
         };
@@ -1631,7 +1648,6 @@ public partial class IslandWindow : Window
         UpdateSourceLabel();
         PlayersCount.Text = PlayersCountC.Text = _media.Players.Count.ToString();
         PlayersBadge.Visibility = _media.Players.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        if (PlayersPanel.Visibility == Visibility.Visible) PlayersList.ItemsSource = _media.Players;
         string title = _media.HasMedia ? _media.Title : L("Nothing playing");
         string artist = _media.HasMedia ? _media.Artist ?? "" : L("Spotify, YouTube, any player");
         MusicTitleC.Text = title;
@@ -2194,6 +2210,7 @@ public partial class IslandWindow : Window
         ApplyTheme();
         UpdateLiquid();
         ApplyNotifications();
+        ApplyMouseBridge();
         ApplySwitcher();
         ApplyOpacity();
         PlaceWindow();
@@ -2496,10 +2513,30 @@ public partial class IslandWindow : Window
     //  Player switcher
     // =====================================================================
 
+    private string _playersSig;
+
+    /// <summary>Fills each player's volume from the Windows mixer and shows the list.</summary>
+    private void RenderPlayers()
+    {
+        foreach (var p in _media.Players)
+        {
+            var key = AudioService.AppKey(p.AppId);
+            var v = _audio?.AppVolume(key);
+            p.HasVolume = v != null;
+            p.SetVolumeSilently(Math.Round((v ?? 0) * 100));
+            p.VolumeChanged = pl => _audio?.SetAppVolume(AudioService.AppKey(pl.AppId), (float)(pl.Volume / 100));
+        }
+        PlayersList.ItemsSource = null;
+        PlayersList.ItemsSource = _media.Players;
+    }
+
+    // dragging a player's volume must not also select that player
+    private void PlayerVolume_Handled(object sender, MouseButtonEventArgs e) => e.Handled = true;
+
     private void PlayersBadge_Click(object sender, RoutedEventArgs e)
     {
         OutputPanel.Visibility = Visibility.Collapsed;
-        PlayersList.ItemsSource = _media.Players;
+        RenderPlayers();
         PlayersPanel.Visibility = PlayersPanel.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
         // fresh covers and titles (the list updates itself when they arrive)
         if (PlayersPanel.Visibility == Visibility.Visible) _ = _media.RefreshAsync();
@@ -2516,7 +2553,7 @@ public partial class IslandWindow : Window
     private void PlayerRow_Click(object sender, MouseButtonEventArgs e)
     {
         for (var d = e.OriginalSource as DependencyObject; d != null && d != sender; d = VisualTreeHelper.GetParent(d) ?? LogicalTreeHelper.GetParent(d))
-            if (d is Button) return;                         // the hide button handles itself
+            if (d is Button or System.Windows.Controls.Primitives.RangeBase) return;   // the hide button and the volume slider handle themselves
         if (sender is FrameworkElement { Tag: string id }) _media.Select(id);
         PlayersPanel.Visibility = Visibility.Collapsed;
     }

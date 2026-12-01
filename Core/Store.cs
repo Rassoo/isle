@@ -90,7 +90,7 @@ public class Settings
     public bool BelowTopTaskbar { get; set; }
     public bool MonitorSwitcher { get; set; } = true;       // small second island that switches monitor inputs
     public string SwitcherMonitor { get; set; } = "";       // DISPLAYn it sits on; "" = the monitor without the main island
-    public Dictionary<string, int> MonitorPcInput { get; set; } = new();     // "VG27A" → 0x0F (the input the PC is on)
+    public Dictionary<string, int> MonitorPcInput { get; set; } = new();     // monitor name → the input the PC is on
     public Dictionary<string, string> InputLabels { get; set; } = new();     // "VG27A|11" → "PS5"
     public string Ps5Ip { get; set; } = "";
     public List<string> ColorHistory { get; set; } = new();
@@ -102,10 +102,17 @@ public class Settings
     public string ScreenshotFolder { get; set; } = "";
     public bool AnnotateScreenshots { get; set; } = true;
     public bool RecentShots { get; set; } = true;
+    public int ShotPeekSeconds { get; set; } = 8;
+    public bool PillGpu { get; set; }
+    public bool SmoothMouse { get; set; }
+    public string MonitorDevice { get; set; } = "";           // DISPLAY2 — which screen the island is on ("" = main)                     // proportional pointer crossing between screens of different sizes
+    public string PhoneKey { get; set; } = "";               // the phone link's key (kept, so the phone's home-screen icon keeps working)                         // only the island window on the graphics card (test)            // little island after a screenshot: 0 off, -1 until closed
     public int RecordFps { get; set; } = 30;
     public bool RecordCursor { get; set; } = true;
     public bool RecordWithSnippingTool { get; set; }
-    public bool Notifications { get; set; } = true;          // Windows notifications as island cards
+    public string RecordAudio { get; set; } = "pc";          // none, pc (what the PC plays), mic, pcmic
+    public bool Notifications { get; set; } = true;
+    public bool CallCards { get; set; } = true;               // incoming calls as a card that waits          // Windows notifications as island cards
     public bool NotifyHideText { get; set; }                  // only "Telegram · new notification", no message text
     public int NotifySeconds { get; set; } = 5;
     public List<string> NotifyMuted { get; set; } = new();

@@ -39,7 +39,18 @@ public partial class App : Application
 
         // Without the graphics card by default: a Direct3D app in the foreground makes the NVIDIA overlay
         // treat Isle (its Settings window) as a game and grab the next click. The island is small, so the CPU copes easily.
-        if (!Store.Load<Settings>("settings.json").GpuDrawing)
+        var gpu = Store.Load<Settings>("settings.json");
+        if (gpu.PillGpu && !gpu.GpuDrawing)
+        {
+            // only the island on the graphics card (smoother waves and animations); every other window
+            // (Settings, overlays, the little island) stays on the CPU, which is what keeps NVIDIA's overlay calm
+            EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent, new RoutedEventHandler((s, _) =>
+            {
+                if (s is Window w and not IslandWindow && PresentationSource.FromVisual(w) is System.Windows.Interop.HwndSource hs)
+                    hs.CompositionTarget.RenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
+            }));
+        }
+        else if (!gpu.GpuDrawing)
             System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
 
         Theme.Install(Resources, System.Windows.Media.Colors.Black);   // defaults for every window; the island overrides its own

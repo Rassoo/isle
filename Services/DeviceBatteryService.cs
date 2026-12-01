@@ -63,6 +63,7 @@ public sealed class DeviceBatteryService
         {
             try { list.AddRange(PlayStation()); } catch { }
             try { list.AddRange(Xbox()); } catch { }
+            try { list.AddRange(LogitechBattery.Read()); } catch { }
         });
         try { list.AddRange(await WindowsReported(list)); } catch { }
         Devices = list;

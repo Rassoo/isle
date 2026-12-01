@@ -2,9 +2,28 @@ using Windows.Media.Control;
 
 namespace Isle.Services;
 
-public class PlayerInfo
+public class PlayerInfo : System.ComponentModel.INotifyPropertyChanged
 {
+    public event System.ComponentModel.PropertyChangedEventHandler PropertyChanged;
     public string AppId { get; set; }
+
+    /// <summary>This player's own volume in the Windows mixer (0–100); null = it has no sound session right now.</summary>
+    private double _volume;
+    public double Volume
+    {
+        get => _volume;
+        set
+        {
+            if (Math.Abs(_volume - value) < 0.5) return;
+            _volume = value;
+            PropertyChanged?.Invoke(this, new(nameof(Volume)));
+            VolumeChanged?.Invoke(this);
+        }
+    }
+    public bool HasVolume { get; set; }
+    public System.Windows.Visibility VolumeVis => HasVolume ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+    public Action<PlayerInfo> VolumeChanged;
+    public void SetVolumeSilently(double v) { _volume = v; }
     public string Name { get; set; }
     public string Title { get; set; }
     public bool Playing { get; set; }
@@ -348,34 +367,9 @@ public class MediaService
     private async Task RefreshCoreAsync()
     {
         var s = _session;
+        // 1) the song that's on: first, and shown right away — switching songs must feel instant
         try
         {
-            // list of players for the switcher
-            var hidden = Hidden().ToList();
-            var players = new List<PlayerInfo>();
-            foreach (var x in _mgr?.GetSessions() ?? (IReadOnlyList<GlobalSystemMediaTransportControlsSession>)Array.Empty<GlobalSystemMediaTransportControlsSession>())
-            {
-                if (IsHidden(x.SourceAppUserModelId, hidden)) continue;
-                string t = null, a = null;
-                System.Windows.Media.ImageSource cover = null;
-                try
-                {
-                    var pp = await x.TryGetMediaPropertiesAsync();
-                    t = pp?.Title; a = pp?.Artist;
-                    cover = await CoverFor(x.SourceAppUserModelId + "|" + t, pp?.Thumbnail);
-                }
-                catch { }
-                players.Add(new PlayerInfo
-                {
-                    AppId = x.SourceAppUserModelId,
-                    Name = FriendlyName(x.SourceAppUserModelId),
-                    Title = t ?? "", Artist = a ?? "", Cover = cover,
-                    Playing = IsPlayingSession(x),
-                    Selected = s != null && x.SourceAppUserModelId == s.SourceAppUserModelId
-                });
-            }
-            Players = players;
-
             if (s == null)
             {
                 Title = Artist = AppId = null; IsPlaying = false; Art = null; Duration = TimeSpan.Zero;
@@ -387,36 +381,72 @@ public class MediaService
                 ReadTimeline(s);
 
                 var props = await s.TryGetMediaPropertiesAsync();
-                string newTitle = props?.Title;
-                bool trackChanged = newTitle != Title;
-                Title = newTitle;
+                Title = props?.Title;
                 Artist = props?.Artist;
                 Album = props?.AlbumTitle;
 
-                if (trackChanged || Art == null)
+                // the cover is read every time: Spotify sends the new title first and the new cover a moment later,
+                // so "same title → same cover" would keep the previous song's picture
+                byte[] art = null;
+                if (props?.Thumbnail != null)
                 {
-                    Art = null;
-                    if (props?.Thumbnail != null)
+                    try
                     {
                         using var ras = await props.Thumbnail.OpenReadAsync();
                         using var stream = ras.AsStreamForRead();
                         using var ms = new MemoryStream();
                         await stream.CopyToAsync(ms);
-                        Art = ms.ToArray();
+                        art = ms.ToArray();
                     }
+                    catch { }
                 }
+                if (art == null || Art == null || !art.AsSpan().SequenceEqual(Art)) Art = art;
             }
         }
         catch { }
         Changed?.Invoke();
+
+        // 2) the list of players for the switcher, all at once instead of one after another
+        try
+        {
+            var hidden = Hidden().ToList();
+            var sessions = (_mgr?.GetSessions() ?? (IReadOnlyList<GlobalSystemMediaTransportControlsSession>)Array.Empty<GlobalSystemMediaTransportControlsSession>())
+                .Where(x => !IsHidden(x.SourceAppUserModelId, hidden)).ToList();
+            var infos = await Task.WhenAll(sessions.Select(async x =>
+            {
+                string t = null, a = null;
+                System.Windows.Media.ImageSource cover = null;
+                try
+                {
+                    var pp = await x.TryGetMediaPropertiesAsync();
+                    t = pp?.Title; a = pp?.Artist;
+                    cover = await CoverFor(x.SourceAppUserModelId + "|" + t, pp?.Thumbnail);
+                }
+                catch { }
+                return new PlayerInfo
+                {
+                    AppId = x.SourceAppUserModelId,
+                    Name = FriendlyName(x.SourceAppUserModelId),
+                    Title = t ?? "", Artist = a ?? "", Cover = cover,
+                    Playing = IsPlayingSession(x),
+                    Selected = s != null && x.SourceAppUserModelId == s.SourceAppUserModelId
+                };
+            }));
+            Players = infos.ToList();
+            PlayersChanged?.Invoke();
+        }
+        catch { }
     }
+
+    /// <summary>The player list changed (separate from Changed, so the list doesn't redraw the whole player).</summary>
+    public event Action PlayersChanged;
 
     // small covers for the player list, one per song (kept for the last few)
     private readonly Dictionary<string, System.Windows.Media.ImageSource> _covers = new();
 
     private async Task<System.Windows.Media.ImageSource> CoverFor(string key, Windows.Storage.Streams.IRandomAccessStreamReference thumb)
     {
-        if (_covers.TryGetValue(key, out var c)) return c;
+        lock (_covers) if (_covers.TryGetValue(key, out var c)) return c;
         if (thumb == null) return null;
         try
         {
@@ -432,8 +462,11 @@ public class MediaService
             bi.StreamSource = ms;
             bi.EndInit();
             bi.Freeze();
-            if (_covers.Count > 12) _covers.Clear();
-            return _covers[key] = bi;
+            lock (_covers)
+            {
+                if (_covers.Count > 12) _covers.Clear();
+                return _covers[key] = bi;
+            }
         }
         catch { return null; }
     }

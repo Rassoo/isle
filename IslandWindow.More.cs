@@ -13,6 +13,37 @@ public partial class IslandWindow
 {
     public void Notify(string kind, string title, string sub) => Alert(kind, title, sub, 3);
 
+    private MouseBridge _mouseBridge;
+
+    /// <summary>Smooth mouse between screens: on when the setting is on and there's more than one screen.</summary>
+    private void ApplyMouseBridge()
+    {
+        bool want = _settings.SmoothMouse && Native.Monitors().Count > 1;
+        if (want && _mouseBridge == null) { _mouseBridge = new MouseBridge(); _mouseBridge.Start(); }
+        else if (!want && _mouseBridge != null) { _mouseBridge.Dispose(); _mouseBridge = null; }
+        _mouseBridge?.Refresh();
+    }
+
+    /// <summary>The collapsed pill's outline on screen, in pixels (for the little screenshot island next to it).</summary>
+    private Rect PillScreenRect()
+    {
+        try
+        {
+            var a = Pill.PointToScreen(new Point(Ear, 0));
+            var b = Pill.PointToScreen(new Point(Pill.ActualWidth - Ear, CompactH));
+            return new Rect(a, b);
+        }
+        catch { return new Rect(0, 0, 0, 0); }
+    }
+
+    /// <summary>After a screenshot or recording: the little island next to the big one, if it's on.</summary>
+    private bool PeekShot(string path, BitmapSource thumb, string title, string sub)
+    {
+        if (_settings.ShotPeekSeconds == 0 || path == null) return false;
+        ShotPeek.Show(path, thumb, title, sub, PillScreenRect(), _settings.ShotPeekSeconds);
+        return true;
+    }
+
     /// <summary>The pill itself, for the live preview in Settings.</summary>
     public FrameworkElement PillElement => Pill;
 
@@ -26,22 +57,100 @@ public partial class IslandWindow
 
     private readonly Dictionary<string, (DateTime At, BitmapSource Thumb)> _thumbCache = new();
 
-    private void RefreshRecentShots()
+    private List<FileInfo> ShotFiles(int max)
     {
-        if (RecentShots == null) return;
-        List<FileInfo> files;
         try
         {
             var dir = new DirectoryInfo(ShotsFolder);
-            files = !dir.Exists ? new() : dir.EnumerateFiles("*.*")
+            return !dir.Exists ? new() : dir.EnumerateFiles("*.*")
                 .Where(f => f.Extension.ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".mp4" or ".gif")
-                .OrderByDescending(f => f.LastWriteTime).Take(8).ToList();
+                .OrderByDescending(f => f.LastWriteTime).Take(max).ToList();
         }
-        catch { files = new(); }
+        catch { return new(); }
+    }
 
+    private int _shotCount;
+
+    private void RefreshRecentShots()
+    {
+        if (RecentShots == null) return;
+        var files = ShotFiles(400);
+        _shotCount = files.Count;
         RecentShots.Children.Clear();
-        foreach (var f in files) RecentShots.Children.Add(ShotTile(f));
+        // as many as fit in one row
+        double room = Math.Max(300, PageShelf.ActualWidth > 0 ? PageShelf.ActualWidth - 24 : ExpandedW - 60);
+        int fit = Math.Max(3, (int)((room - 70) / 100));
+        foreach (var f in files.Take(fit)) RecentShots.Children.Add(ShotTile(f, 92, 58));
+        if (files.Count > fit) RecentShots.Children.Add(MoreTile(files.Count - fit));
+        RecentShotsAll.Text = files.Count > 0 ? string.Format(L("All {0}"), files.Count) : "";
         RecentShotsBox.Visibility = files.Count > 0 && _settings.RecentShots ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private FrameworkElement MoreTile(int more)
+    {
+        var b = new Border
+        {
+            Width = 58, Height = 58, CornerRadius = new CornerRadius(9), Background = (Brush)FindResource("Ink1A"), Cursor = Cursors.Hand,
+            Child = new TextBlock { Text = "+" + more, FontSize = 13, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+            ToolTip = L("Show all")
+        };
+        b.MouseLeftButtonUp += (_, e) => { e.Handled = true; OpenShotGallery(); };
+        return b;
+    }
+
+    private void RecentShotsAll_Click(object sender, MouseButtonEventArgs e) { e.Handled = true; OpenShotGallery(); }
+
+    // ---------- all screenshots and recordings, over the Shelf page ----------
+
+    private Grid _gallery;
+
+    private void OpenShotGallery()
+    {
+        CloseShotGallery();
+        var files = ShotFiles(120);
+        var wrap = new WrapPanel { Margin = new Thickness(2) };
+        string lastDay = null;
+        foreach (var f in files)
+        {
+            var day = f.LastWriteTime.Date == DateTime.Today ? L("Today")
+                    : f.LastWriteTime.Date == DateTime.Today.AddDays(-1) ? L("Yesterday")
+                    : f.LastWriteTime.ToString("d MMMM", Loc.Culture);
+            if (day != lastDay)
+            {
+                wrap.Children.Add(new TextBlock { Text = day, FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = (Brush)FindResource("FgDim"),
+                                                  Width = 2000, Margin = new Thickness(2, lastDay == null ? 0 : 8, 0, 6) });
+                lastDay = day;
+            }
+            var t = ShotTile(f, 128, 80);
+            t.Margin = new Thickness(0, 0, 8, 8);
+            wrap.Children.Add(t);
+        }
+        var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = wrap, Margin = new Thickness(0, 6, 0, 0) };
+        var head = new DockPanel { Margin = new Thickness(2, 0, 2, 0) };
+        var back = new Button { Style = (Style)FindResource("GlyphButton"), Content = "\uE72B", FontSize = 12, Padding = new Thickness(8, 5, 8, 5), Margin = new Thickness(0, 0, 8, 0), ToolTip = L("Back") };
+        back.Click += (_, _) => CloseShotGallery();
+        var folder = new Button { Style = (Style)FindResource("GlyphButton"), Content = "\uE838", FontSize = 12, Padding = new Thickness(8, 5, 8, 5), ToolTip = L("Folder") };
+        folder.Click += (_, _) => OpenScreenshotsFolder();
+        DockPanel.SetDock(back, Dock.Left);
+        DockPanel.SetDock(folder, Dock.Right);
+        head.Children.Add(back);
+        head.Children.Add(folder);
+        head.Children.Add(new TextBlock { Text = $"{L("Screenshots and recordings")} · {files.Count}", FontSize = 13, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
+        var dock = new DockPanel();
+        DockPanel.SetDock(head, Dock.Top);
+        dock.Children.Add(head);
+        dock.Children.Add(scroll);
+        _gallery = new Grid { Background = (Brush)FindResource("Card") };
+        _gallery.Children.Add(new Border { Padding = new Thickness(10), Child = dock });
+        Grid.SetRowSpan(_gallery, 2); Grid.SetColumnSpan(_gallery, 2);
+        PageShelf.Children.Add(_gallery);
+    }
+
+    private void CloseShotGallery()
+    {
+        if (_gallery == null) return;
+        PageShelf.Children.Remove(_gallery);
+        _gallery = null;
     }
 
     private BitmapSource Thumb(FileInfo f)
@@ -51,7 +160,7 @@ public partial class IslandWindow
         try
         {
             if (f.Extension.ToLowerInvariant() is ".mp4")
-                bmp = null;
+                bmp = ShellThumbnail.Get(f.FullName, 160);
             else
             {
                 var bi = new BitmapImage();
@@ -71,11 +180,11 @@ public partial class IslandWindow
         return bmp;
     }
 
-    private FrameworkElement ShotTile(FileInfo f)
+    private FrameworkElement ShotTile(FileInfo f, double w, double h)
     {
         var path = f.FullName;
         var thumb = Thumb(f);
-        var grid = new Grid { Width = 92, Height = 58 };
+        var grid = new Grid { Width = w, Height = h };
         if (thumb != null)
             grid.Children.Add(new Border { CornerRadius = new CornerRadius(9), Background = new ImageBrush(thumb) { Stretch = Stretch.UniformToFill } });
         else
@@ -86,6 +195,14 @@ public partial class IslandWindow
                                         HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
             });
         grid.Children.Add(new Border { CornerRadius = new CornerRadius(9), BorderBrush = (Brush)FindResource("Ink33"), BorderThickness = new Thickness(1) });
+        if (path.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) && thumb != null)
+            grid.Children.Add(new Border
+            {
+                Width = 22, Height = 22, CornerRadius = new CornerRadius(11), Background = new SolidColorBrush(Color.FromArgb(0xB0, 0, 0, 0)),
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock { Text = "\uE768", FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 9, Foreground = Brushes.White,
+                                        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(1, 0, 0, 0) }
+            });
         var age = DateTime.Now - f.LastWriteTime;
         string when = age.TotalMinutes < 1 ? L("now") : age.TotalHours < 1 ? $"{(int)age.TotalMinutes} {L("min")}" : age.TotalDays < 1 ? f.LastWriteTime.ToString("HH:mm") : f.LastWriteTime.ToString("dd.MM");
         grid.Children.Add(new Border
@@ -198,6 +315,7 @@ public partial class IslandWindow
     {
         if (!_settings.Notifications || NotifyMutedApp(n)) return;
         if (n.AppId.Contains("Isle", StringComparison.OrdinalIgnoreCase)) return;
+        if (n.IsCall && _settings.CallCards) { ShowCall(n); return; }
 
         ImageSource pic = null;
         if (n.ImagePath != null)
@@ -232,6 +350,36 @@ public partial class IslandWindow
         ShowCard(card, Math.Clamp(_settings.NotifySeconds, 2, 30));
     }
 
+    /// <summary>
+    /// Somebody is calling (Telegram, Teams, WhatsApp, Discord when it uses Windows notifications): a green card that waits
+    /// until you answer it in the app, open it from here, or wave it away. Answering itself happens in the app — Windows
+    /// doesn't let other programs press its call buttons.
+    /// </summary>
+    private void ShowCall(IncomingNotification n)
+    {
+        ImageSource pic = null;
+        if (n.ImagePath != null)
+            try
+            {
+                var bi = new BitmapImage();
+                bi.BeginInit(); bi.CacheOption = BitmapCacheOption.OnLoad; bi.DecodePixelWidth = 80; bi.UriSource = new Uri(n.ImagePath); bi.EndInit(); bi.Freeze();
+                pic = bi;
+            }
+            catch { }
+        var card = new AlertData
+        {
+            Kind = "call", Title = n.Title, Sub = $"{n.App} · {L("calling")}", Thumb = pic, ThumbIsIcon = pic != null, RoundThumb = pic != null,
+            Sticky = true, Rings = 99, OnClick = () => OpenAppById(n.AppId)
+        };
+        card.Actions.Add((null, "\uE717", true, () => { OpenAppById(n.AppId); DismissCard(card); }));
+        card.Actions.Add((null, "\uE711", false, () => DismissCard(card)));
+        ShowCard(card);
+        // calls stop ringing on their own after about half a minute
+        var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(40) };
+        t.Tick += (_, _) => { t.Stop(); DismissCard(card); };
+        t.Start();
+    }
+
     /// <summary>Opens / brings forward the app behind a notification by its app id (works for Store and ordinary apps).</summary>
     private static void OpenAppById(string appId)
     {
@@ -254,7 +402,7 @@ public partial class IslandWindow
     {
         if (_recorder != null) return;
         var path = System.IO.Path.Combine(ShotsFolder, $"Recording {DateTime.Now:yyyy-MM-dd HHmmss}.mp4");
-        var rec = new ScreenRecorder(r.X, r.Y, r.Width, r.Height, path, _settings.RecordFps, _settings.RecordCursor);
+        var rec = new ScreenRecorder(r.X, r.Y, r.Width, r.Height, path, _settings.RecordFps, _settings.RecordCursor, _settings.RecordAudio);
         try
         {
             // the REC pill itself must not end up in the video
@@ -306,7 +454,7 @@ public partial class IslandWindow
                 Clipboard.SetFileDropList(new System.Collections.Specialized.StringCollection { path });
                 Alert("ok", L("Copied"), L("Paste it into a chat or a folder"), 2);
             }));
-            ShowCard(card, 8);
+            if (!PeekShot(path, rec.FirstFrame, L("Recording saved"), card.Sub)) ShowCard(card, 8);
             if (PageShelf.IsVisible) RefreshRecentShots();
         }
         catch (Exception ex)

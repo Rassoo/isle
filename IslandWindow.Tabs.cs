@@ -262,7 +262,14 @@ public partial class IslandWindow
 
         if (_phone == null)
         {
-            _phone = new PhoneServer { Shelf = () => _shelf.Select(s => s.FullPath).ToList() };
+            if (string.IsNullOrEmpty(_settings.PhoneKey)) { _settings.PhoneKey = Guid.NewGuid().ToString("N")[..12]; SaveSettings(); }
+            try
+            {
+                var res = Application.GetResourceStream(new Uri("pack://application:,,,/Assets/isle.png"));
+                using var ms0 = new MemoryStream(); res?.Stream.CopyTo(ms0); PhoneServer.Icon = ms0.ToArray();
+            }
+            catch { }
+            _phone = new PhoneServer(_settings.PhoneKey) { Shelf = () => _shelf.Select(s => s.FullPath).ToList() };
             _phone.FileReceived += path => Dispatcher.InvokeAsync(() =>
             {
                 _shelf.Add(new ShelfItem { FullPath = path, FromPhone = true, Added = DateTime.Now });
@@ -275,14 +282,29 @@ public partial class IslandWindow
 
         if (!_phone.Start())
         {
-            Flash("📵", "No home network found", 3);
+            Flash("📵", L("No home network found"), 3);
             return;
         }
+        _phoneNumeric = false;
+        ShowPhoneQr();
+        PhoneHint.Visibility = Visibility.Collapsed;
+        PhoneQrBox.Visibility = Visibility.Visible;
+        PhoneBtnText.Text = L("Disconnect");
+        UpdatePhoneStatus();
+    }
+
+    private bool _phoneNumeric;
+
+    /// <summary>The QR code: isle.local when the name works here, or the PC's number for phones that can't find the name.</summary>
+    private void ShowPhoneQr()
+    {
+        if (_phone?.Running != true) return;
+        var url = _phoneNumeric || !_phone.HasName ? _phone.NumericUrl : _phone.Url;
         try
         {
             using var gen = new QRCodeGenerator();
-            using var data = gen.CreateQrCode(_phone.Url, QRCodeGenerator.ECCLevel.M);
-            var png = new PngByteQRCode(data).GetGraphic(6);
+            using var data = gen.CreateQrCode(url, QRCodeGenerator.ECCLevel.M);
+            var png = new PngByteQRCode(data).GetGraphic(6, new byte[] { 0, 0, 0, 255 }, new byte[] { 255, 255, 255, 255 }, false);
             var bi = new BitmapImage();
             using (var ms = new MemoryStream(png))
             {
@@ -290,13 +312,17 @@ public partial class IslandWindow
             }
             bi.Freeze();
             PhoneQr.Source = bi;
-            PhoneQr.ToolTip = _phone.Url;
         }
         catch { }
-        PhoneHint.Visibility = Visibility.Collapsed;
-        PhoneQrBox.Visibility = Visibility.Visible;
-        PhoneBtnText.Text = L("Disconnect");
-        UpdatePhoneStatus();
+        PhoneAddr.Text = _phone.HasName && !_phoneNumeric ? MdnsResponder.Name : L("by the PC's network address");
+        PhoneAlt.Visibility = _phone.HasName ? Visibility.Visible : Visibility.Collapsed;
+        PhoneAlt.Text = _phoneNumeric ? L("Use isle.local") : L("Doesn't open? Another code");
+    }
+
+    private void PhoneAlt_Click(object sender, MouseButtonEventArgs e)
+    {
+        _phoneNumeric = !_phoneNumeric;
+        ShowPhoneQr();
     }
 
     private void UpdatePhoneStatus()
@@ -307,7 +333,7 @@ public partial class IslandWindow
             return;
         }
         bool linked = DateTime.Now - _phone.LastSeen < TimeSpan.FromSeconds(30);
-        PhoneStatus.Text = linked ? "linked" : "scan the QR code";
+        PhoneStatus.Text = linked ? L("connected") : L("scan the code");
         PhoneDots.Text = linked ? "● ●" : "– –";
         PhoneDots.Foreground = linked ? new SolidColorBrush(Color.FromRgb(0x30, 0xD1, 0x58)) : FgBrush;
     }
@@ -936,23 +962,13 @@ public partial class IslandWindow
                 DrawOverlay.Toggle(ScreenshotDone);
                 break;
             case "area":
-                CaptureOverlay.SelectArea(L("Select an area · Esc to cancel"), ScreenshotDone, _settings.AnnotateScreenshots);
+                CaptureOverlay.SelectArea(L("Select an area · Esc to cancel"), ScreenshotDone, _settings.AnnotateScreenshots, CopyTextFrom);
                 break;
             case "full":
                 ScreenshotDone(ScreenCapture.CaptureAll());
                 break;
             case "ocr":
-                CaptureOverlay.SelectArea(L("Select the text to recognise · Esc to cancel"), async bmp =>
-                {
-                    try
-                    {
-                        var text = await ScreenTools.RecognizeText(bmp);
-                        if (string.IsNullOrWhiteSpace(text)) { Alert("error", L("No text found"), L("Select the text with a little margin around it"), 4); return; }
-                        SetClipboard(text, null);
-                        Alert("ok", L("Text copied"), Short(text), 4);
-                    }
-                    catch (Exception ex) { Alert("error", L("Text recognition failed"), ex.Message, 5); }
-                });
+                CaptureOverlay.SelectArea(L("Select the text to recognise · Esc to cancel"), CopyTextFrom);
                 break;
             case "qr":
                 CaptureOverlay.SelectArea(L("Select the QR code · Esc to cancel"), bmp =>
@@ -1005,6 +1021,18 @@ public partial class IslandWindow
         }
     }
 
+    private async void CopyTextFrom(BitmapSource bmp)
+    {
+        try
+        {
+            var text = await ScreenTools.RecognizeText(bmp);
+            if (string.IsNullOrWhiteSpace(text)) { Alert("error", L("No text found"), L("Select the text with a little margin around it"), 4); return; }
+            SetClipboard(text, null);
+            Alert("ok", L("Text copied"), Short(text), 4);
+        }
+        catch (Exception ex) { Alert("error", L("Text recognition failed"), ex.Message, 5); }
+    }
+
     private async void ScreenshotDone(BitmapSource bmp)
     {
         _selfImageUntil = DateTime.Now.AddSeconds(3);
@@ -1032,7 +1060,8 @@ public partial class IslandWindow
             card.Sub = (copied && path != null ? L("On the clipboard and in the folder") : path != null ? L("In the folder") : L("On the clipboard")) + $" · {bmp.PixelWidth}×{bmp.PixelHeight}";
             card.OpenPath = path; card.DragPath = path;
             if (path != null) card.Actions.Add((null, "\uE838", false, () => { ShowInFolder(path); DismissCard(card); }));
-            ShowCard(card, 6);
+            // the little island next to the big one takes over from the card when it's on
+            if (!PeekShot(path, bmp, L("Screenshot"), card.Sub)) ShowCard(card, 6);
             if (PageShelf.IsVisible) RefreshRecentShots();
         }
         catch (Exception ex) { Alert("error", L("Couldn't save the screenshot"), ex.Message, 5); }

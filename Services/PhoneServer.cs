@@ -12,9 +12,19 @@ public class PhoneServer : IDisposable
 {
     private TcpListener _listener;
     private CancellationTokenSource _cts;
-    private readonly string _key = Guid.NewGuid().ToString("N")[..10];
+    private readonly string _key;
+    private MdnsResponder _mdns;
 
+    /// <param name="key">Kept in the settings, so the link saved on the phone's home screen keeps working.</param>
+    public PhoneServer(string key) => _key = string.IsNullOrEmpty(key) ? Guid.NewGuid().ToString("N")[..10] : key;
+
+    /// <summary>The link for the phone: http://isle.local:8765 when the name works on this network.</summary>
     public string Url { get; private set; }
+    /// <summary>The same link with the PC's number, for phones that can't find isle.local.</summary>
+    public string NumericUrl { get; private set; }
+    public bool HasName => _mdns != null;
+    /// <summary>Isle's icon for the phone's home screen.</summary>
+    public static byte[] Icon { get; set; }
     public bool Running => _listener != null;
     public DateTime LastSeen { get; private set; }
     public string SaveFolder { get; set; } =
@@ -39,7 +49,10 @@ public class PhoneServer : IDisposable
                 _listener = new TcpListener(IPAddress.Any, port);
                 _listener.Start();
                 int p = ((IPEndPoint)_listener.LocalEndpoint).Port;
-                Url = $"http://{ip}:{p}/?k={_key}";
+                NumericUrl = $"http://{ip}:{p}/?k={_key}";
+                _mdns = new MdnsResponder(IPAddress.Parse(ip));
+                if (!_mdns.Start()) _mdns = null;
+                Url = _mdns != null ? $"http://{MdnsResponder.Name}:{p}/?k={_key}" : NumericUrl;
                 _cts = new CancellationTokenSource();
                 _ = AcceptLoop(_cts.Token);
                 return true;
@@ -52,8 +65,9 @@ public class PhoneServer : IDisposable
     public void Stop()
     {
         try { _cts?.Cancel(); _listener?.Stop(); } catch { }
+        _mdns?.Dispose(); _mdns = null;
         _listener = null;
-        Url = null;
+        Url = NumericUrl = null;
     }
 
     public void Dispose() => Stop();
@@ -117,6 +131,20 @@ public class PhoneServer : IDisposable
 
                 var path = target.Split('?')[0];
                 var query = System.Web.HttpUtility.ParseQueryString(target.Contains('?') ? target[(target.IndexOf('?') + 1)..] : "");
+                // the home-screen icon and its description don't need the key (they carry nothing private)
+                if (method == "GET" && path == "/icon.png" && Icon != null)
+                {
+                    var hdr = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {Icon.Length}\r\nCache-Control: max-age=86400\r\nConnection: close\r\n\r\n");
+                    await s.WriteAsync(hdr); await s.WriteAsync(Icon);
+                    return;
+                }
+                if (method == "GET" && path == "/manifest.json")
+                {
+                    var k = query["k"] ?? "";
+                    await Respond(s, 200, "application/manifest+json",
+                        $"{{\"name\":\"Isle\",\"short_name\":\"Isle\",\"start_url\":\"/?k={k}\",\"display\":\"standalone\",\"background_color\":\"#000000\",\"theme_color\":\"#000000\",\"icons\":[{{\"src\":\"/icon.png\",\"sizes\":\"256x256\",\"type\":\"image/png\"}}]}}");
+                    return;
+                }
                 if (query["k"] != _key) { await Respond(s, 403, "text/plain", "Scan the QR code on the island again."); return; }
 
                 LastSeen = DateTime.Now;
@@ -207,32 +235,54 @@ public class PhoneServer : IDisposable
     }
 
     private string Page() => """
-<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Isle">
+<meta name="theme-color" content="#000000">
+<link rel="apple-touch-icon" href="/icon.png"><link rel="icon" href="/icon.png">
+<link rel="manifest" id="mf">
 <title>Isle</title><style>
-body{margin:0;background:#000;color:#f2f2f2;font:16px -apple-system,Segoe UI,Roboto,sans-serif;padding:20px}
-h1{font-size:20px;margin:4px 0 18px}.card{background:#1c1c1e;border-radius:18px;padding:16px;margin-bottom:14px}
-button,.btn{display:block;width:100%;box-sizing:border-box;border:0;border-radius:12px;padding:14px;font-size:16px;font-weight:600;
-background:#7c83f5;color:#fff;text-align:center;margin-top:10px}
-textarea{width:100%;box-sizing:border-box;min-height:90px;border-radius:12px;border:0;background:#2c2c2e;color:#fff;padding:12px;font-size:15px}
-.f{display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid #2c2c2e}
-.f a{color:#7c83f5;text-decoration:none;font-weight:600}.dim{color:#8e8e93;font-size:13px}#st{margin-top:8px}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:#000;color:#f5f5f7;font:16px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+ padding:calc(env(safe-area-inset-top) + 18px) 18px calc(env(safe-area-inset-bottom) + 24px)}
+.top{display:flex;align-items:center;gap:12px;margin:0 0 22px}
+.pill{width:118px;height:34px;border-radius:17px;background:#000;border:1px solid #2c2c2e;display:flex;align-items:center;justify-content:center;gap:7px;font-size:13px;font-weight:600}
+.dot{width:8px;height:8px;border-radius:4px;background:#30d158;box-shadow:0 0 8px #30d158}
+h1{font-size:28px;margin:0;font-weight:700;letter-spacing:-.4px}
+.card{background:#1c1c1e;border-radius:22px;padding:18px;margin-bottom:14px}
+.card b{font-size:17px}.dim{color:#8e8e93;font-size:13.5px;margin-top:3px}
+button{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;border:0;border-radius:14px;padding:15px;font-size:16px;font-weight:600;
+ background:#0a84ff;color:#fff;margin-top:14px}
+button.sec{background:#2c2c2e}
+button:active{opacity:.7}
+textarea{width:100%;min-height:92px;border-radius:14px;border:0;background:#2c2c2e;color:#fff;padding:13px;font:15px inherit;margin-top:12px;resize:vertical}
+.f{display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-bottom:1px solid #2c2c2e;gap:10px}
+.f:last-child{border-bottom:0}.f span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.f a{color:#0a84ff;text-decoration:none;font-weight:600;flex:none}
+#st{margin-top:10px}.bar{height:4px;border-radius:2px;background:#2c2c2e;margin-top:10px;overflow:hidden;display:none}
+.bar i{display:block;height:100%;width:0;background:#0a84ff;transition:width .2s}
+.tip{color:#8e8e93;font-size:12.5px;text-align:center;margin-top:18px;line-height:1.5}
 </style></head><body>
-<h1>🏝 Isle</h1>
-<div class="card"><b>Send to the PC</b><div class="dim">Photos and files land on the island's shelf</div>
-<input id="file" type="file" multiple hidden><button onclick="file.click()">Choose photos or files</button>
-<div id="st" class="dim"></div></div>
-<div class="card"><b>Send text</b><div class="dim">Goes to the PC clipboard</div>
-<textarea id="t" placeholder="Paste or type…"></textarea><button onclick="sendText()">Send text</button></div>
-<div class="card"><b>From the PC shelf</b><div id="list" class="dim">Loading…</div></div>
+<div class="top"><h1>Isle</h1><div style="flex:1"></div><div class="pill"><span class="dot"></span>connected</div></div>
+<div class="card"><b>Send to the PC</b><div class="dim">Photos and files land on the island's Shelf</div>
+<input id="file" type="file" multiple hidden><button onclick="file.click()">📷 Choose photos or files</button>
+<div class="bar" id="bar"><i id="prog"></i></div><div id="st" class="dim"></div></div>
+<div class="card"><b>Send text</b><div class="dim">Lands on the PC's clipboard — paste it anywhere</div>
+<textarea id="t" placeholder="Paste or type…"></textarea><button class="sec" onclick="sendText()">Send text</button></div>
+<div class="card"><b>From the PC's Shelf</b><div id="list" class="dim">Loading…</div></div>
+<div class="tip">Tip: Share → <b>Add to Home Screen</b> — Isle then opens like an app.</div>
 <script>
 const k=new URLSearchParams(location.search).get('k');
-file.onchange=async()=>{for(const f of file.files){st.textContent='Sending '+f.name+'…';
- const r=await fetch('/upload?k='+k+'&name='+encodeURIComponent(f.name),{method:'POST',body:f});
- st.textContent=r.ok?'✓ '+f.name+' sent':'✗ failed';}file.value='';};
+mf.href='/manifest.json?k='+k;
+function up(f){return new Promise(res=>{const x=new XMLHttpRequest();x.open('POST','/upload?k='+k+'&name='+encodeURIComponent(f.name));
+ x.upload.onprogress=e=>{if(e.lengthComputable)prog.style.width=(e.loaded/e.total*100)+'%'};x.onload=()=>res(x.status==200);x.onerror=()=>res(false);x.send(f);});}
+file.onchange=async()=>{bar.style.display='block';for(const f of file.files){st.textContent='Sending '+f.name+'…';prog.style.width='0';
+ const ok=await up(f);st.textContent=ok?'✓ '+f.name+' is on the Shelf':'✗ '+f.name+' — try again';}file.value='';setTimeout(()=>bar.style.display='none',800);};
 async function sendText(){if(!t.value.trim())return;const r=await fetch('/text?k='+k,{method:'POST',body:t.value});
- if(r.ok){t.value='';alert('Sent to the PC clipboard');}}
-async function load(){const r=await fetch('/list?k='+k);const a=await r.json();
- list.innerHTML=a.length?a.map(x=>`<div class="f"><span>${x.name}</span><a href="/f?k=${k}&i=${x.i}">Save</a></div>`).join(''):'The shelf is empty';}
+ if(r.ok){t.value='';t.placeholder='✓ On the PC clipboard';}}
+async function load(){try{const r=await fetch('/list?k='+k);const a=await r.json();
+ list.innerHTML=a.length?a.map(x=>`<div class="f"><span>${x.name}</span><a href="/f?k=${k}&i=${x.i}">Save</a></div>`).join(''):'The Shelf is empty';}catch(e){}}
 load();setInterval(load,5000);
 </script></body></html>
 """;

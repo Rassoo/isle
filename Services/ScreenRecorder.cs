@@ -28,12 +28,17 @@ public sealed class ScreenRecorder
     private readonly bool _cursor;
     private readonly Stopwatch _clock = new();
     private readonly BlockingCollection<(byte[] Px, TimeSpan At)> _queue = new(new ConcurrentQueue<(byte[], TimeSpan)>(), 12);
+    private readonly BlockingCollection<(byte[] Pcm, TimeSpan At)> _audioQ = new(new ConcurrentQueue<(byte[], TimeSpan)>(), 400);
+    private readonly string _audio;                 // "none", "pc", "mic", "pcmic"
+    private readonly List<AudioTap> _taps = new();
+    private Thread _audioPump;
     private volatile bool _stop;
     private Thread _grab;
     private Task _encode;
 
-    public ScreenRecorder(int x, int y, int w, int h, string outputPath, int fps = 30, bool cursor = true)
+    public ScreenRecorder(int x, int y, int w, int h, string outputPath, int fps = 30, bool cursor = true, string audio = "none")
     {
+        _audio = audio ?? "none";
         // H.264 wants even sizes
         _x = x; _y = y; _w = Math.Max(16, w & ~1); _h = Math.Max(16, h & ~1);
         _fps = Math.Clamp(fps, 10, 60);
@@ -49,12 +54,17 @@ public sealed class ScreenRecorder
         var stream = await file.OpenAsync(FileAccessMode.ReadWrite);
 
         var props = VideoEncodingProperties.CreateUncompressed(MediaEncodingSubtypes.Bgra8, (uint)_w, (uint)_h);
-        var source = new MediaStreamSource(new VideoStreamDescriptor(props)) { BufferTime = TimeSpan.Zero, CanSeek = false };
+        bool withSound = _audio != "none";
+        var source = withSound
+            ? new MediaStreamSource(new VideoStreamDescriptor(props), new AudioStreamDescriptor(AudioEncodingProperties.CreatePcm(AudioTap.Rate, 2, 16)))
+            : new MediaStreamSource(new VideoStreamDescriptor(props));
+        source.BufferTime = TimeSpan.Zero;
+        source.CanSeek = false;
         source.Starting += (_, e) => e.Request.SetActualStartPosition(TimeSpan.Zero);
         source.SampleRequested += OnSampleRequested;
 
         var profile = MediaEncodingProfile.CreateMp4(VideoEncodingQuality.HD1080p);
-        profile.Audio = null;
+        profile.Audio = withSound ? AudioEncodingProperties.CreateAac(AudioTap.Rate, 2, 192000) : null;
         profile.Video.Width = (uint)_w;
         profile.Video.Height = (uint)_h;
         profile.Video.FrameRate.Numerator = (uint)_fps;
@@ -66,7 +76,19 @@ public sealed class ScreenRecorder
         var prep = await transcoder.PrepareMediaStreamSourceTranscodeAsync(source, stream, profile);
         if (!prep.CanTranscode) { stream.Dispose(); throw new InvalidOperationException("Windows can't encode this video: " + prep.FailureReason); }
 
+        if (withSound)
+        {
+            // what the PC plays and/or the microphone, mixed; a device that can't be opened is just left out
+            if (_audio is "pc" or "pcmic") try { _taps.Add(new AudioTap(true)); } catch { }
+            if (_audio is "mic" or "pcmic") try { _taps.Add(new AudioTap(false)); } catch { }
+            foreach (var t in _taps) try { t.Start(); } catch { }
+        }
         _clock.Start();
+        if (withSound)
+        {
+            _audioPump = new Thread(AudioPump) { IsBackground = true, Priority = ThreadPriority.AboveNormal, Name = "Isle recorder sound" };
+            _audioPump.Start();
+        }
         _grab = new Thread(GrabLoop) { IsBackground = true, Priority = ThreadPriority.AboveNormal, Name = "Isle recorder" };
         _grab.Start();
         _encode = Task.Run(async () =>
@@ -81,7 +103,10 @@ public sealed class ScreenRecorder
     {
         _stop = true;
         _grab?.Join(2000);
+        _audioPump?.Join(2000);
         _queue.CompleteAdding();
+        _audioQ.CompleteAdding();
+        foreach (var t in _taps) t.Dispose();
         if (_encode != null) await _encode;
         return OutputPath;
     }
@@ -92,6 +117,17 @@ public sealed class ScreenRecorder
         var def = args.Request.GetDeferral();
         try
         {
+            if (args.Request.StreamDescriptor is AudioStreamDescriptor)
+            {
+                if (_audioQ.TryTake(out var a, Timeout.Infinite))
+                {
+                    var smp = MediaStreamSample.CreateFromBuffer(a.Pcm.AsBuffer(), a.At);
+                    smp.Duration = TimeSpan.FromSeconds(a.Pcm.Length / 4.0 / AudioTap.Rate);
+                    args.Request.Sample = smp;
+                }
+                else args.Request.Sample = null;
+                return;
+            }
             if (_queue.TryTake(out var f, Timeout.Infinite))
             {
                 var sample = MediaStreamSample.CreateFromBuffer(f.Px.AsBuffer(), f.At);
@@ -102,6 +138,31 @@ public sealed class ScreenRecorder
         }
         catch (InvalidOperationException) { args.Request.Sample = null; }   // queue completed
         finally { def.Complete(); }
+    }
+
+    /// <summary>Every 20 ms: as much sound as the clock says has passed — real sound where there is some, silence otherwise,
+    /// so the sound never drifts away from the picture.</summary>
+    private void AudioPump()
+    {
+        long made = 0;
+        var mix = new float[AudioTap.Rate];
+        while (!_stop)
+        {
+            Thread.Sleep(20);
+            long due = (long)(_clock.Elapsed.TotalSeconds * AudioTap.Rate) - made;
+            if (due <= 0) continue;
+            int frames = (int)Math.Min(due, AudioTap.Rate / 2);
+            Array.Clear(mix, 0, frames * 2);
+            foreach (var t in _taps) t.MixInto(mix, frames);
+            var pcm = new byte[frames * 4];
+            for (int i = 0; i < frames * 2; i++)
+            {
+                short v = (short)Math.Clamp(mix[i] * 32767f, -32768f, 32767f);
+                pcm[i * 2] = (byte)v; pcm[i * 2 + 1] = (byte)(v >> 8);
+            }
+            _audioQ.TryAdd((pcm, TimeSpan.FromSeconds(made / (double)AudioTap.Rate)));
+            made += frames;
+        }
     }
 
     private void GrabLoop()

@@ -9,6 +9,7 @@ public sealed class IncomingNotification
 {
     public long Id;
     public string AppId, App, Title, Body, ImagePath;
+    public bool IsCall;
     public DateTime Arrived;
 }
 
@@ -114,10 +115,15 @@ public sealed class NotificationService : IDisposable
         {
             var xml = Encoding.UTF8.GetString(payload).TrimEnd('\0');
             var x = XDocument.Parse(xml);
+            // a ringing call: Windows' "incomingCall" kind of toast, or the usual words for it
+            string scenario = (string)x.Root?.Attribute("scenario") ?? "";
             var binding = x.Descendants("binding").FirstOrDefault();
             var texts = (binding ?? x.Root)!.Descendants("text").Select(t => t.Value.Trim()).Where(t => t.Length > 0).ToList();
             note.Title = texts.FirstOrDefault() ?? note.App;
             note.Body = string.Join(" · ", texts.Skip(1));
+            var all = (note.Title + " " + note.Body).ToLowerInvariant();
+            note.IsCall = scenario.Equals("incomingCall", StringComparison.OrdinalIgnoreCase)
+                          || new[] { "incoming call", "is calling", "calling you", "incoming video call", "входящий звонок", "звонит", "вхідний дзвінок", "дзвонить", "appel entrant", "vous appelle" }.Any(all.Contains);
             // the sender's picture: appLogoOverride (Telegram, WhatsApp, Teams) or the first image, when it's a local file
             var img = x.Descendants("image").OrderByDescending(i => (string)i.Attribute("placement") == "appLogoOverride").FirstOrDefault();
             var src = (string)img?.Attribute("src");
