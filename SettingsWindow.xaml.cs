@@ -74,6 +74,7 @@ public partial class SettingsWindow : Window
             ("Devices", "Devices & focus", "\uE7FC", DevicesSection, "Features"),
             ("Clipboard", "Clipboard & screenshots", "\uE77F", ClipboardSection, "Features"),
             ("Modules", "Tabs & modules", "\uECA5", Modules, "Features"),
+            ("Layouts", "Window layouts", "\uF0E2", WindowLayouts, "System"),
             ("Monitors", "Monitors", "\uE7F8", MonitorsSection, "System"),
             ("About", "Updates & about", "\uE946", About, "System"),
         };
@@ -476,7 +477,8 @@ public partial class SettingsWindow : Window
         Seg("Tab names", "Only the open tab like Island, every tab, or just icons",
             new[] { ("Open tab", "Active"), ("All tabs", "All"), ("Icons only", "None") }, () => S.TabLabels, v => S.TabLabels = v);
         Toggle("Clock in the top bar", null, () => S.HeaderClock, v => S.HeaderClock = v);
-        Toggle("Microphone and camera buttons", null, () => S.HeaderPrivacy, v => S.HeaderPrivacy = v);
+        Toggle("Microphone button", "Mutes and unmutes the microphone", () => S.HeaderMic, v => S.HeaderMic = v);
+        Toggle("Camera button", "Turns the camera off for every app and back on", () => S.HeaderCam, v => S.HeaderCam = v);
 
         Group("Home");
         Seg("Player on Home", "Soft mirror: cover in the centre with its blurred reflection on the sides. Fill: the whole player in the cover's colours. Compact: cover on the left.",
@@ -490,7 +492,7 @@ public partial class SettingsWindow : Window
         Row("Reset the panel look", null, SmallButton("Reset", () =>
         {
             S.PanelWidth = 688; S.PanelRadius = 26; S.CardRoundness = 1; S.CardContrast = 1; S.TabLabels = "Active";
-            S.PanelAnimation = "Smooth"; S.HeaderClock = true; S.HeaderPrivacy = true; S.ExpandedTransparency = 0;
+            S.PanelAnimation = "Smooth"; S.HeaderClock = true; S.HeaderMic = true; S.HeaderCam = true; S.ExpandedTransparency = 0;
             Changed(); Show("Panel");
         }));
     }
@@ -533,6 +535,8 @@ public partial class SettingsWindow : Window
             () => !S.HideFromCapture, v => S.HideFromCapture = !v);
         Toggle("Hide in fullscreen apps", "Games, videos, presentations — it comes back when you leave them",
             () => S.HideOnFullscreen, v => S.HideOnFullscreen = v);
+        Toggle("Draw with the graphics card", "Off: the NVIDIA overlay doesn't mistake Isle for a game and doesn't take your next click. Applies after restarting Isle.",
+            () => S.GpuDrawing, v => S.GpuDrawing = v);
 
         Group("Opening and closing");
         SliderRow("Open delay", "How long to hold the cursor on the island before it opens", 0, 800,
@@ -721,13 +725,18 @@ public partial class SettingsWindow : Window
         Group("Cards");
         Seg("How long cards stay", "Timers and reminders always wait for you", new[] { ("Shorter", "Short"), ("Normal", "Normal"), ("Longer", "Long") },
             () => S.CardDuration, v => S.CardDuration = v);
-        Toggle("Microphone and camera", "Dots in the pill while an app listens or films", () => S.MicCamDots, v => S.MicCamDots = v);
+        Toggle("Microphone in use", "An orange dot in the pill while an app listens", () => S.MicDot, v => S.MicDot = v);
+        Toggle("Camera in use", "A green dot in the pill while an app films", () => S.CamDot, v => S.CamDot = v);
         Toggle("Keyboard layout change", "A card with the new language", () => S.LayoutChange, v => S.LayoutChange = v);
         Toggle("Caps Lock", "A card when it turns on or off", () => S.CapsLock, v => S.CapsLock = v);
         Toggle("Rain and snow warning", "About an hour before it starts", () => S.RainWarning, v => S.RainWarning = v);
 
         Group("Downloads");
         Toggle("Downloads", "Progress and a card with the finished file", () => S.Downloads, v => S.Downloads = v);
+        Toggle("Steam games", "Install and update progress with percent, and a card when the game is ready", () => S.SteamDownloads, v => S.SteamDownloads = v,
+            after: _island.CreateDownloadsWatcher);
+        TextRow("Torrents and other apps", "Folders they download into, one per line — e.g. your uTorrent or qBittorrent folder. Isle shows a file while it grows and a card when it's done.",
+            () => S.ExtraDownloadFolders, v => S.ExtraDownloadFolders = v, multiline: true, placeholder: @"D:\Torrents", after: _island.CreateDownloadsWatcher);
         Seg("Download in the collapsed pill", "Pill: name and speed. Icon: a small ring next to the clock.",
             new[] { ("Pill", "Pill"), ("Icon", "Icon") }, () => S.DownloadStyle, v => S.DownloadStyle = v);
         TextRow("Don't show these files", "Name masks, one per line: *.crdownload, setup-*.exe",
@@ -794,17 +803,117 @@ public partial class SettingsWindow : Window
             () => S.ScreenshotFolder, v => S.ScreenshotFolder = v);
     }
 
+    // ---------------- building blocks for the visual sections ----------------
+
+    /// <summary>A free-form block inside a card (previews, chip groups).</summary>
+    private void Block(UIElement content, params string[] searchWords)
+    {
+        if (!Matches(searchWords)) return;
+        EnsureCard();
+        if (_card.Children.Count > 0)
+            _card.Children.Add(new Border { Height = 1, Background = Line, Margin = new Thickness(16, 0, 16, 0) });
+        if (content is FrameworkElement fe) fe.Margin = new Thickness(16, 12, 16, 14);
+        _card.Children.Add(content);
+    }
+
+    private static readonly Brush ChipOn = new SolidColorBrush(Color.FromArgb(0x40, 0x8E, 0x8C, 0xF8));
+    private static readonly Brush ChipOnLine = new SolidColorBrush(Color.FromRgb(0x8E, 0x8C, 0xF8));
+
+    /// <summary>A pill-shaped toggle with an icon, like Island's module chips.</summary>
+    private Border Chip(string glyph, string label, Func<bool> get, Action<bool> set, Action after = null)
+    {
+        var sp = new StackPanel { Orientation = Orientation.Horizontal };
+        if (glyph != null) sp.Children.Add(new TextBlock { Text = glyph, FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 7, 0) });
+        sp.Children.Add(new TextBlock { Text = L(label), FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center });
+        var chip = new Border { CornerRadius = new CornerRadius(9), Padding = new Thickness(11, 6, 12, 6), Margin = new Thickness(0, 0, 6, 6), Cursor = Cursors.Hand, Child = sp, BorderThickness = new Thickness(1) };
+        void Paint()
+        {
+            bool on = get();
+            chip.Background = on ? ChipOn : Field;
+            chip.BorderBrush = on ? ChipOnLine : Brushes.Transparent;
+            sp.Opacity = on ? 1 : 0.6;
+        }
+        Paint();
+        chip.MouseLeftButtonUp += (_, _) => { set(!get()); Paint(); Changed(); after?.Invoke(); };
+        return chip;
+    }
+
+    private static TextBlock Caption(string text) =>
+        new() { Text = Loc.T(text).ToUpperInvariant(), FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = Dim, Margin = new Thickness(0, 6, 0, 7) };
+
+    // ---------------- Tabs & modules ----------------
+
+    private static readonly (string Key, string Glyph, string Label)[] HomeTileDefs =
+    {
+        ("area", "\uE7A8", "Area"), ("full", "\uE7F4", "Full screen"), ("ocr", "\uE8A5", "Screen text"), ("qr", "\uED14", "QR code"),
+        ("color", "\uEF3C", "Color picker"), ("plain", "\uE75C", "Plain text"), ("record", "\uE714", "Record"), ("command", "\uE721", "Command"),
+    };
+
     private void Modules()
     {
-        Header("Tabs & modules", "A hidden tab still opens with its hotkey.");
-        Group("Tabs");
-        Toggle("Clipboard", null, () => S.TabClipboard, v => S.TabClipboard = v);
-        Toggle("Shelf", null, () => S.TabShelf, v => S.TabShelf = v);
-        Toggle("Text", null, () => S.TabText, v => S.TabText = v);
-        Toggle("Note", "Notes, big timer and reminders", () => S.TabNotes, v => S.TabNotes = v);
-        Toggle("Weather", null, () => S.TabWeather, v => S.TabWeather = v);
-        Toggle("Calendar", "Month and upcoming events", () => S.TabCalendar, v => S.TabCalendar = v);
-        Toggle("Control", "Network, Bluetooth, dark theme, brightness and power", () => S.TabControl, v => S.TabControl = v);
+        Header("Tabs & modules", "Pick what the island shows. The preview changes as you click.");
+
+        // Home: chips on the left, a live sketch of the panel on the right
+        Group("Home");
+        if (Matches("Home player volume tiles launcher shortcuts area screenshot qr colour"))
+        {
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var left = new StackPanel { Margin = new Thickness(0, 0, 18, 0) };
+            var preview = new Border { Width = 230, Height = 150, CornerRadius = new CornerRadius(12), Background = new SolidColorBrush(Color.FromRgb(0x0B, 0x0B, 0x0D)),
+                                       BorderBrush = Line, BorderThickness = new Thickness(1), VerticalAlignment = VerticalAlignment.Top, Padding = new Thickness(8) };
+            void Redraw() => preview.Child = HomeSketch();
+            Redraw();
+
+            left.Children.Add(Caption("Left"));
+            var w1 = new WrapPanel();
+            w1.Children.Add(Chip("\uE8D6", "Player", () => S.MediaPlayer, v => S.MediaPlayer = v, Redraw));
+            w1.Children.Add(Chip("\uE767", "Volume", () => S.HomeVolume, v => S.HomeVolume = v, Redraw));
+            left.Children.Add(w1);
+            left.Children.Add(Caption("Tiles"));
+            var w2 = new WrapPanel();
+            foreach (var (key, glyph, label) in HomeTileDefs)
+            {
+                var k = key;
+                w2.Children.Add(Chip(glyph, label, () => S.HomeTiles.Contains(k), v =>
+                {
+                    S.HomeTiles.Remove(k);
+                    if (v) S.HomeTiles.Insert(Math.Min(S.HomeTiles.Count, Array.FindIndex(HomeTileDefs, d => d.Key == k)), k);
+                }, Redraw));
+            }
+            left.Children.Add(w2);
+            left.Children.Add(Caption("Bottom"));
+            var w3 = new WrapPanel();
+            w3.Children.Add(Chip("\uE71D", "Shortcuts", () => S.Launcher, v => S.Launcher = v, Redraw));
+            left.Children.Add(w3);
+
+            grid.Children.Add(left);
+            Grid.SetColumn(preview, 1);
+            grid.Children.Add(preview);
+            var saved = _filter; _filter = null;
+            Block(grid);
+            _filter = saved;
+        }
+
+        Group("Island tabs");
+        if (Matches("tabs clipboard shelf text note weather calendar control"))
+        {
+            var sp = new StackPanel();
+            sp.Children.Add(new TextBlock { Text = L("A hidden tab still opens with its hotkey and command."), FontSize = 11.5, Foreground = Dim, Margin = new Thickness(0, 0, 0, 10) });
+            var wrap = new WrapPanel();
+            wrap.Children.Add(Chip("\uE77F", "Clipboard", () => S.TabClipboard, v => S.TabClipboard = v));
+            wrap.Children.Add(Chip("\uE7B8", "Shelf", () => S.TabShelf, v => S.TabShelf = v));
+            wrap.Children.Add(Chip("\uE8D2", "Text", () => S.TabText, v => S.TabText = v));
+            wrap.Children.Add(Chip("\uE70B", "Note", () => S.TabNotes, v => S.TabNotes = v));
+            wrap.Children.Add(Chip("\uE706", "Weather", () => S.TabWeather, v => S.TabWeather = v));
+            wrap.Children.Add(Chip("\uE787", "Calendar", () => S.TabCalendar, v => S.TabCalendar = v));
+            wrap.Children.Add(Chip("\uE9E9", "Control", () => S.TabControl, v => S.TabControl = v));
+            sp.Children.Add(wrap);
+            var saved = _filter; _filter = null;
+            Block(sp);
+            _filter = saved;
+        }
 
         Group("Shelf");
         Toggle("File shelf", "Drop files on the island to keep them", () => S.ShelfModule, v => S.ShelfModule = v);
@@ -815,6 +924,190 @@ public partial class SettingsWindow : Window
             () => S.SearchFolders, v => S.SearchFolders = v, multiline: true, placeholder: @"D:\Work", after: _island.RebuildFileIndex);
         Seg("Web search", "Where “Search the web” goes", new[] { ("Google", "Google"), ("Bing", "Bing"), ("DuckDuckGo", "DuckDuckGo"), ("Yandex", "Yandex") },
             () => S.SearchEngine, v => S.SearchEngine = v, below: true);
+    }
+
+    /// <summary>A small drawing of Home with the chosen blocks.</summary>
+    private UIElement HomeSketch()
+    {
+        Brush block = new SolidColorBrush(Color.FromArgb(0x30, 0xFF, 0xFF, 0xFF)), acc = new SolidColorBrush(Color.FromArgb(0x66, 0x8E, 0x8C, 0xF8));
+        Border B(Brush b, double h = double.NaN) => new() { Background = b, CornerRadius = new CornerRadius(4), Height = h, Margin = new Thickness(2) };
+        var root = new DockPanel();
+        // tab bar
+        var tabs = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(2, 0, 0, 4) };
+        DockPanel.SetDock(tabs, Dock.Top);
+        tabs.Children.Add(new Border { Width = 26, Height = 7, CornerRadius = new CornerRadius(3.5), Background = acc, Margin = new Thickness(0, 0, 3, 0) });
+        int tabCount = new[] { S.TabClipboard, S.TabShelf, S.TabText, S.TabNotes, S.TabWeather, S.TabCalendar, S.TabControl }.Count(x => x);
+        for (int i = 0; i < tabCount; i++) tabs.Children.Add(new System.Windows.Shapes.Ellipse { Width = 7, Height = 7, Fill = block, Margin = new Thickness(0, 0, 3, 0) });
+        root.Children.Add(tabs);
+        if (S.Launcher) { var l = B(block, 16); DockPanel.SetDock(l, Dock.Bottom); root.Children.Add(l); }
+
+        var body = new Grid();
+        int n = S.HomeTiles.Count;
+        bool player = S.MediaPlayer;
+        if (player) body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(n > 0 ? 1.4 : 1, GridUnitType.Star) });
+        if (n > 0) body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        if (player)
+        {
+            var col = new DockPanel();
+            if (S.HomeVolume) { var v = B(block, 10); DockPanel.SetDock(v, Dock.Bottom); col.Children.Add(v); }
+            col.Children.Add(B(acc));
+            body.Children.Add(col);
+        }
+        if (n > 0)
+        {
+            int cols = player ? (n == 1 ? 1 : 2) : 4;
+            var ug = new UniformGrid { Columns = cols, Rows = Math.Max(1, (int)Math.Ceiling(n / (double)cols)) };
+            for (int i = 0; i < n; i++) ug.Children.Add(B(block));
+            Grid.SetColumn(ug, player ? 1 : 0);
+            body.Children.Add(ug);
+        }
+        if (!player && n == 0) body.Children.Add(new TextBlock { Text = L("Empty"), Foreground = Dim, FontSize = 11, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
+        root.Children.Add(body);
+        return root;
+    }
+
+    // ---------------- Window layouts ----------------
+
+    private string _wlMonitor, _wlLayout = "halves";
+
+    private void WindowLayouts()
+    {
+        Header("Window layouts", "Give apps a place on a screen once — Isle puts them there every time they open. Handy for Discord, Spotify, a browser…");
+        var mons = Native.Monitors().OrderBy(m => m.Left).ToList();
+        if (mons.Count == 0) return;
+        _wlMonitor ??= (mons.FirstOrDefault(m => m.Primary) ?? mons[0]).Name;
+        if (!mons.Any(m => m.Name == _wlMonitor)) _wlMonitor = mons[0].Name;
+        string MonName(Native.MonitorInfo m) => $"{L("Monitor")} {mons.IndexOf(m) + 1} · {m.Right - m.Left}×{m.Bottom - m.Top}" + (m.Primary ? " " + L("(main)") : "");
+
+        Group("Automatic");
+        Toggle("Put apps in their place when they open", "Each window is moved once when it appears; you can still move it afterwards",
+            () => S.AutoArrange, v => S.AutoArrange = v);
+        if (Matches("Remember where my windows are now", "snapshot save positions"))
+        {
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal };
+            var snap = SmallButton("Remember where my windows are now", () =>
+            {
+                var snapRules = WindowLayoutService.Snapshot();
+                S.WindowRules.RemoveAll(r => snapRules.Any(n => string.Equals(n.Process, r.Process, StringComparison.OrdinalIgnoreCase)));
+                S.WindowRules.AddRange(snapRules);
+                Changed();
+                Show("Layouts");
+            });
+            var arrange = SmallButton("Arrange now", () => _island.ArrangeWindows());
+            arrange.Margin = new Thickness(6, 0, 0, 0);
+            buttons.Children.Add(snap); buttons.Children.Add(arrange);
+            var saved = _filter; _filter = null;
+            Row("Quick setup", "Arrange your apps the way you like, then save it in one click", null, buttons);
+            _filter = saved;
+        }
+
+        Group("Grid");
+        if (!Matches("grid layout zones monitor halves thirds quarters")) return;
+        var editor = new StackPanel();
+
+        // monitor
+        editor.Children.Add(Caption("Screen"));
+        editor.Children.Add(SegControl(mons.Select(m => (MonName(m), m.Name)).ToArray(), () => _wlMonitor, v => { _wlMonitor = v; Show("Layouts"); }));
+
+        // layout thumbnails, like Windows' snap layouts
+        editor.Children.Add(Caption("Layout"));
+        var thumbs = new WrapPanel();
+        foreach (var (key, name, zones) in WindowLayoutService.Layouts)
+        {
+            var c = new Canvas { Width = 64, Height = 38 };
+            foreach (var z in zones)
+            {
+                var r = new Border { Width = z.W * 64 - 3, Height = z.H * 38 - 3, CornerRadius = new CornerRadius(3),
+                                     Background = new SolidColorBrush(Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF)) };
+                Canvas.SetLeft(r, z.X * 64 + 1.5); Canvas.SetTop(r, z.Y * 38 + 1.5);
+                c.Children.Add(r);
+            }
+            bool sel = key == _wlLayout;
+            var tb = new Border { Child = c, Padding = new Thickness(5), Margin = new Thickness(0, 0, 6, 6), CornerRadius = new CornerRadius(8), Cursor = Cursors.Hand,
+                                  Background = sel ? ChipOn : Field, BorderBrush = sel ? ChipOnLine : Brushes.Transparent, BorderThickness = new Thickness(1), ToolTip = L(name) };
+            var k = key;
+            tb.MouseLeftButtonUp += (_, _) => { _wlLayout = k; Show("Layouts"); };
+            thumbs.Children.Add(tb);
+        }
+        editor.Children.Add(thumbs);
+
+        // the chosen layout, big: each zone lists its apps and has a "+"
+        editor.Children.Add(Caption("Apps in each part"));
+        var mon = mons.First(m => m.Name == _wlMonitor);
+        double aspect = (mon.Right - mon.Left) / (double)Math.Max(1, mon.WorkBottom - mon.WorkTop);
+        double W = 520, H = Math.Round(W / aspect);
+        var big = new Canvas { Width = W, Height = H, HorizontalAlignment = HorizontalAlignment.Left };
+        var layout = WindowLayoutService.Layouts.First(l => l.Key == _wlLayout);
+        for (int zi = 0; zi < layout.Zones.Length; zi++)
+        {
+            var z = layout.Zones[zi];
+            int zone = zi;
+            var apps = S.WindowRules.Where(r => r.Monitor == _wlMonitor && r.Layout == _wlLayout && r.Zone == zone).ToList();
+            var content = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
+            foreach (var r in apps)
+            {
+                var rr = r;
+                var chip = new Border { Background = ChipOn, BorderBrush = ChipOnLine, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8),
+                                        Padding = new Thickness(9, 4, 6, 4), Margin = new Thickness(0, 0, 0, 5), HorizontalAlignment = HorizontalAlignment.Center };
+                var cp = new StackPanel { Orientation = Orientation.Horizontal };
+                cp.Children.Add(new TextBlock { Text = rr.Title.Length > 0 ? rr.Title : rr.Process, FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
+                var x = new Button { Style = (Style)FindResource("GlyphButton"), Content = "\uE711", FontSize = 8, Padding = new Thickness(6, 3, 2, 3), Margin = new Thickness(4, 0, 0, 0) };
+                x.Click += (_, _) => { S.WindowRules.Remove(rr); Changed(); Show("Layouts"); };
+                cp.Children.Add(x);
+                chip.Child = cp;
+                content.Children.Add(chip);
+            }
+            var add = new Button { Style = (Style)FindResource("IsleButton"), Background = Field, Padding = new Thickness(10, 4, 10, 4), HorizontalAlignment = HorizontalAlignment.Center,
+                                   Content = new TextBlock { Text = "+ " + L("App"), FontSize = 12 } };
+            add.Click += (_, _) =>
+            {
+                var menu = new ContextMenu { PlacementTarget = add, Placement = PlacementMode.Bottom };
+                var open = WindowLayoutService.OpenWindows().GroupBy(w => w.Process, StringComparer.OrdinalIgnoreCase).Select(g => g.First()).OrderBy(w => w.Process).ToList();
+                if (open.Count == 0) menu.Items.Add(new MenuItem { Header = L("Open the app first, then add it here"), IsEnabled = false });
+                foreach (var w in open)
+                {
+                    var ww = w;
+                    var mi = new MenuItem { Header = WindowLayoutService.Friendly(ww.Process) + "   " + (ww.Title.Length > 34 ? ww.Title[..34] + "…" : ww.Title) };
+                    mi.Click += (_, _) =>
+                    {
+                        S.WindowRules.RemoveAll(r => string.Equals(r.Process, ww.Process, StringComparison.OrdinalIgnoreCase));
+                        S.WindowRules.Add(new WindowRule { Process = ww.Process, Title = WindowLayoutService.Friendly(ww.Process), Monitor = _wlMonitor,
+                                                           Layout = _wlLayout, Zone = zone, X = z.X, Y = z.Y, W = z.W, H = z.H });
+                        Changed();
+                        _island.ArrangeWindows();
+                        Show("Layouts");
+                    };
+                    menu.Items.Add(mi);
+                }
+                menu.IsOpen = true;
+            };
+            content.Children.Add(add);
+            var cell = new Border
+            {
+                Width = z.W * W - 6, Height = z.H * H - 6, CornerRadius = new CornerRadius(10), Background = new SolidColorBrush(Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(0x33, 0xFF, 0xFF, 0xFF)), BorderThickness = new Thickness(1), Child = content
+            };
+            Canvas.SetLeft(cell, z.X * W + 3); Canvas.SetTop(cell, z.Y * H + 3);
+            big.Children.Add(cell);
+        }
+        editor.Children.Add(new Border { Child = big, Background = new SolidColorBrush(Color.FromRgb(0x0B, 0x0B, 0x0D)), CornerRadius = new CornerRadius(12),
+                                         Padding = new Thickness(6), HorizontalAlignment = HorizontalAlignment.Left });
+        var save = _filter; _filter = null;
+        Block(editor);
+        _filter = save;
+
+        // every saved place
+        Group("Saved places");
+        if (S.WindowRules.Count == 0) Row("No apps yet", "Add an app to a part of the grid above, or use “Remember where my windows are now”", null);
+        foreach (var r in S.WindowRules.ToList())
+        {
+            var rr = r;
+            var m = mons.FirstOrDefault(x => x.Name == rr.Monitor);
+            string where = (m != null ? MonName(m) : rr.Monitor) + " · " +
+                           (rr.Zone >= 0 ? L(WindowLayoutService.Layouts.FirstOrDefault(l => l.Key == rr.Layout).Name ?? "") + $" {rr.Zone + 1}"
+                                         : $"{Math.Round(rr.W * 100)}% × {Math.Round(rr.H * 100)}%");
+            Row(rr.Title.Length > 0 ? rr.Title : rr.Process, where, SmallButton("Remove", () => { S.WindowRules.Remove(rr); Changed(); Show("Layouts"); }));
+        }
     }
 
     private void About()

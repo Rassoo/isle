@@ -203,6 +203,13 @@ public partial class IslandWindow : Window
             _settings.Version = Math.Max(_settings.Version, 6);
             Store.Save("settings.json", _settings);
         }
+        if (_settings.Version < 7)
+        {
+            _settings.MicDot = _settings.CamDot = _settings.MicCamDots;
+            _settings.HeaderMic = _settings.HeaderCam = _settings.HeaderPrivacy;
+            _settings.Version = 7;
+            Store.Save("settings.json", _settings);
+        }
         if (_settings.Version < 5)
         {
             if (string.IsNullOrEmpty(_settings.Ps5Ip)) _settings.Ps5Ip = "192.168.1.10";   // Andrii's PS5 (found while pairing)
@@ -760,12 +767,12 @@ public partial class IslandWindow : Window
             }
         }
 
-        if (_secs % 2 == 0 && _settings.MicCamDots)
+        if (_secs % 2 == 0 && (_settings.MicDot || _settings.CamDot))
         {
             var mic = Privacy.MicUsers();
             var cam = Privacy.CameraUsers();
-            _micOn = mic.Count > 0;
-            _camOn = cam.Count > 0;
+            _micOn = _settings.MicDot && mic.Count > 0;
+            _camOn = _settings.CamDot && cam.Count > 0;
             _micApps = string.Join(", ", mic.Distinct());
             _camApps = string.Join(", ", cam.Distinct());
             var who = $"mic: {string.Join(", ", mic)} | camera: {string.Join(", ", cam)}";
@@ -789,7 +796,8 @@ public partial class IslandWindow : Window
         if (!IsVisible) Show();
         if (_hwnd != IntPtr.Zero && !Native.IsWindowVisible(_hwnd)) Native.ShowWindow(_hwnd, 4 /*SW_SHOWNOACTIVATE*/);
 
-        if (!_settings.MicCamDots) { _micOn = _camOn = false; }
+        if (!_settings.MicDot) _micOn = false;
+        if (!_settings.CamDot) _camOn = false;
         bool hide = _settings.HideOnFullscreen && !_expanded && !_cmd.IsVisible && !CaptureOverlay.IsOpen
                     && Native.ForegroundIsFullscreen(_hwnd);
         if (hide != _hiddenForFullscreen)
@@ -1220,10 +1228,13 @@ public partial class IslandWindow : Window
         }
         else if (dl != null && !iconDownload)
         {
-            showRing = true; ring = 0.3;   // spinner segment
-            ringBrush = new SolidColorBrush(Color.FromRgb(0x0A, 0x84, 0xFF));
+            showRing = true;
+            bool known = dl.Value.Total > 0;
+            ring = known ? Math.Clamp(dl.Value.Bytes / (double)dl.Value.Total, 0.02, 1) : 0.3;   // real progress, or a spinner
+            ringBrush = new SolidColorBrush(dl.Value.Source == "Steam" ? Color.FromRgb(0x66, 0xC0, 0xF4) : Color.FromRgb(0x0A, 0x84, 0xFF));
             text = dl.Value.Name;
-            right = FormatBytes(dl.Value.Bytes) + (_dlSpeed > 0 ? $" · {FormatBytes((long)_dlSpeed)}/s" : "")
+            right = (known ? $"{Math.Floor(100.0 * dl.Value.Bytes / dl.Value.Total)}%" : FormatBytes(dl.Value.Bytes))
+                    + (_dlSpeed > 0 ? $" · {FormatBytes((long)_dlSpeed)}/s" : "")
                     + (dl.Value.Count > 1 ? $" · {dl.Value.Count}" : "");
             w = Math.Clamp(110 + MeasureText(text) + MeasureText(right), 300, 460);
         }
@@ -1320,7 +1331,7 @@ public partial class IslandWindow : Window
         {
             RingArc.Stroke = ringBrush;
             RingArc.Data = ArcGeometry(9.5, 9.5, 8.5, ring);
-            if (dl != null && timer == null)
+            if (dl != null && timer == null && dl.Value.Total == 0)
             {
                 // spin the arc for downloads
                 var rt = RingArc.RenderTransform as RotateTransform ?? new RotateTransform(0, 9.5, 9.5);
@@ -2060,7 +2071,7 @@ public partial class IslandWindow : Window
         // size
         double sc = Math.Clamp(_settings.Scale, 0.7, 1.6);
         Pill.LayoutTransform = Math.Abs(sc - 1) < 0.001 ? Transform.Identity : new ScaleTransform(sc, sc);
-        Width = 760 * sc;
+        Width = Math.Max(760, ExpandedW + 80) * sc;
         Height = (_expanded ? 480 : CollapsedWindowH) * sc;
 
         // timing
@@ -2124,7 +2135,8 @@ public partial class IslandWindow : Window
     public void CreateDownloadsWatcher()
     {
         _downloads?.Dispose();
-        _downloads = new DownloadsService(string.IsNullOrWhiteSpace(_settings.DownloadsFolder) ? null : _settings.DownloadsFolder)
+        var extra = (_settings.ExtraDownloadFolders ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        _downloads = new DownloadsService(string.IsNullOrWhiteSpace(_settings.DownloadsFolder) ? null : _settings.DownloadsFolder, extra, _settings.SteamDownloads)
         {
             Ignore = name => _settings.IgnoreFiles
                 .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
@@ -2143,6 +2155,10 @@ public partial class IslandWindow : Window
             ShowCard(card, 6);
         });
         _downloads.ActiveChanged += () => Dispatcher.InvokeAsync(() => UpdateCompact());
+        _downloads.SteamFinished += game => Dispatcher.InvokeAsync(() =>
+        {
+            if (_settings.Downloads) Alert("ok", game, L("Steam: ready to play"), 6);
+        });
     }
 
     private static bool WildcardMatch(string name, string mask)

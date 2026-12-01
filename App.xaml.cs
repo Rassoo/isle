@@ -22,6 +22,11 @@ public partial class App : Application
         AppDomain.CurrentDomain.UnhandledException += (_, ex) => Log(ex.ExceptionObject as Exception);
         TaskScheduler.UnobservedTaskException += (_, ex) => { Log(ex.Exception); ex.SetObserved(); };
 
+        // Without the graphics card by default: a Direct3D app in the foreground makes the NVIDIA overlay
+        // treat Isle (its Settings window) as a game and grab the next click. The island is small, so the CPU copes easily.
+        if (!Store.Load<Settings>("settings.json").GpuDrawing)
+            System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
+
         Theme.Install(Resources, System.Windows.Media.Colors.Black);   // defaults for every window; the island overrides its own
         base.OnStartup(e);
         new IslandWindow().Show();

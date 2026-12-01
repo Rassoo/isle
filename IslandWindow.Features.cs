@@ -16,6 +16,11 @@ public partial class IslandWindow
     private readonly CalendarService _calendar = new();
     private readonly DeviceBatteryService _batteries = new();
     private readonly UpdateService _updates = new();
+    private readonly WindowLayoutService _layouts = new();
+    public WindowLayoutService Layouts => _layouts;
+
+    /// <summary>Puts every app with a rule where it belongs, now.</summary>
+    public int ArrangeWindows() => _layouts.Arrange(_settings.WindowRules, onlyNew: false);
     private readonly HashSet<string> _calFired = new();
     private readonly HashSet<string> _lowWarned = new();
     private HashSet<string> _knownDevices;
@@ -40,6 +45,8 @@ public partial class IslandWindow
         if (secs % 60 == 30) _ = ScanDevicesAsync();
         if (secs % (6 * 3600) == 0 && secs > 0) _ = CheckUpdatesAsync(false);
         CalendarCards();
+        if (secs % 2 == 0 && _settings.AutoArrange && _settings.WindowRules.Count > 0)
+            try { _layouts.Arrange(_settings.WindowRules, onlyNew: true); } catch { }
         FocusTick();
         if (TabCalendar.IsChecked == true && _expanded && secs % 30 == 0) RenderCalendar();
     }
@@ -868,8 +875,35 @@ public partial class IslandWindow
         }
 
         HeaderClock.Visibility = _settings.HeaderClock ? Visibility.Visible : Visibility.Collapsed;
-        PrivacyBox.Visibility = _settings.HeaderPrivacy ? Visibility.Visible : Visibility.Collapsed;
+        MicToggle.Visibility = _settings.HeaderMic ? Visibility.Visible : Visibility.Collapsed;
+        CamToggle.Visibility = _settings.HeaderCam ? Visibility.Visible : Visibility.Collapsed;
+        CamToggle.Margin = new Thickness(_settings.HeaderMic ? 2 : 0, 0, 0, 0);
+        PrivacyBox.Visibility = _settings.HeaderMic || _settings.HeaderCam ? Visibility.Visible : Visibility.Collapsed;
+        ApplyHomeLayout();
         if (_expanded) { AnimateSize(ExpandedW, TabHeight(), 250); UpdateNotchGeometry(); }
+    }
+
+    /// <summary>Which tiles Home shows, the volume row, and who takes the space when something is off.</summary>
+    private void ApplyHomeLayout()
+    {
+        var on = _settings.HomeTiles ?? new List<string>();
+        int n = 0;
+        foreach (var b in ToolsGrid.Children.OfType<Button>())
+        {
+            bool show = b.Tag is string t && on.Contains(t);
+            b.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            if (show) n++;
+        }
+        ToolsGrid.Rows = Math.Max(1, (int)Math.Ceiling(n / 2.0));
+        ToolsGrid.Columns = n == 1 ? 1 : 2;
+        ToolsGrid.Visibility = n > 0 ? Visibility.Visible : Visibility.Collapsed;
+        VolumeRow.Visibility = _settings.HomeVolume ? Visibility.Visible : Visibility.Collapsed;
+        // the player takes the whole width when there are no tiles, and the tiles take it when there is no player
+        Grid.SetColumnSpan(PlayerColumn, n == 0 ? 2 : 1);
+        Grid.SetColumn(ToolsGrid, PlayerColumn.Visibility == Visibility.Visible ? 1 : 0);
+        Grid.SetColumnSpan(ToolsGrid, PlayerColumn.Visibility == Visibility.Visible ? 1 : 2);
+        ToolsGrid.Columns = PlayerColumn.Visibility == Visibility.Visible ? (n == 1 ? 1 : 2) : 4;
+        ToolsGrid.Rows = Math.Max(1, (int)Math.Ceiling(n / (double)ToolsGrid.Columns));
     }
 
     private static IEnumerable<Border> LogicalBorders(DependencyObject root)

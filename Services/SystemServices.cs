@@ -79,39 +79,87 @@ public static class Privacy
 /// <summary>Watches the Downloads folder for browser downloads (.crdownload / .part …).</summary>
 public class DownloadsService : IDisposable
 {
-    private static readonly string[] PartialExt = { ".crdownload", ".part", ".partial", ".download", ".opdownload" };
-    private readonly FileSystemWatcher _w;
+    // browsers, download managers and torrent clients mark unfinished files with these
+    private static readonly string[] PartialExt = { ".crdownload", ".part", ".partial", ".download", ".opdownload", ".!ut", ".!bt", ".!qb", ".bc!", ".aria2", ".tmp-dl" };
+    private readonly List<FileSystemWatcher> _w = new();
     private readonly object _lock = new();
     private readonly HashSet<string> _active = new(StringComparer.OrdinalIgnoreCase);
+    // files in extra folders that keep growing (torrents that write without a special extension)
+    private readonly Dictionary<string, (long Size, DateTime At, DateTime Since)> _growing = new(StringComparer.OrdinalIgnoreCase);
+    private readonly System.Threading.Timer _steamTimer;
+    private SteamDownload _steam;
+    private readonly Dictionary<string, (long Done, long Total)> _steamLast = new();
 
     public string Folder { get; }
-    public event Action<string> Completed;   // full path of finished file
+    public event Action<string> Completed;          // full path of a finished file
+    public event Action<string> SteamFinished;      // game name
     public event Action ActiveChanged;
     /// <summary>File-name filter: return true to ignore a download (checked on the final name).</summary>
     public Func<string, bool> Ignore { get; set; } = _ => false;
 
-    public DownloadsService(string folder = null)
+    public DownloadsService(string folder = null, IEnumerable<string> extra = null, bool steam = false)
     {
         Folder = string.IsNullOrWhiteSpace(folder) ? GetDownloadsFolder() : folder;
-        if (!Directory.Exists(Folder)) return;
-
-        _w = new FileSystemWatcher(Folder) { IncludeSubdirectories = false, EnableRaisingEvents = true };
-        _w.Created += (_, e) => { if (IsPartial(e.FullPath)) { lock (_lock) _active.Add(e.FullPath); ActiveChanged?.Invoke(); } };
-        _w.Deleted += (_, e) => { bool removed; lock (_lock) removed = _active.Remove(e.FullPath); if (removed) ActiveChanged?.Invoke(); };
-        _w.Renamed += (_, e) =>
-        {
-            bool wasPartial = IsPartial(e.OldFullPath), isPartial = IsPartial(e.FullPath);
-            lock (_lock) { _active.Remove(e.OldFullPath); if (isPartial) _active.Add(e.FullPath); }
-            ActiveChanged?.Invoke();
-            if (wasPartial && !isPartial && !Ignore(Path.GetFileName(e.FullPath))) Completed?.Invoke(e.FullPath);
-        };
+        Watch(Folder, false);
+        foreach (var f in extra ?? Enumerable.Empty<string>())
+            if (!string.Equals(f, Folder, StringComparison.OrdinalIgnoreCase)) Watch(f, true);
+        if (steam) _steamTimer = new System.Threading.Timer(_ => PollSteam(), null, 2000, 3000);
     }
 
-    /// <summary>Currently downloading file (display name, bytes so far) or null.</summary>
-    public (string Name, long Bytes, int Count)? Current()
+    private void Watch(string folder, bool deep)
     {
+        if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder)) return;
+        try
+        {
+            var w = new FileSystemWatcher(folder) { IncludeSubdirectories = deep, EnableRaisingEvents = true, InternalBufferSize = 64 * 1024 };
+            w.Created += (_, e) => { if (IsPartial(e.FullPath)) { lock (_lock) _active.Add(e.FullPath); ActiveChanged?.Invoke(); } };
+            w.Deleted += (_, e) => { bool removed; lock (_lock) { removed = _active.Remove(e.FullPath); _growing.Remove(e.FullPath); } if (removed) ActiveChanged?.Invoke(); };
+            w.Renamed += (_, e) =>
+            {
+                bool wasPartial = IsPartial(e.OldFullPath), isPartial = IsPartial(e.FullPath);
+                lock (_lock) { _active.Remove(e.OldFullPath); _growing.Remove(e.OldFullPath); if (isPartial) _active.Add(e.FullPath); }
+                ActiveChanged?.Invoke();
+                if (wasPartial && !isPartial && !Ignore(Path.GetFileName(e.FullPath))) Completed?.Invoke(e.FullPath);
+            };
+            if (deep)
+            {
+                w.NotifyFilter = NotifyFilters.FileName | NotifyFilters.Size | NotifyFilters.LastWrite;
+                w.Changed += (_, e) =>
+                {
+                    if (IsPartial(e.FullPath)) { lock (_lock) _active.Add(e.FullPath); return; }
+                    try
+                    {
+                        var fi = new FileInfo(e.FullPath);
+                        if (!fi.Exists || fi.Length < 1_000_000) return;      // only real downloads
+                        lock (_lock)
+                        {
+                            var now = DateTime.Now;
+                            _growing[e.FullPath] = _growing.TryGetValue(e.FullPath, out var g) ? (fi.Length, now, g.Since) : (fi.Length, now, now);
+                        }
+                    }
+                    catch { }
+                };
+            }
+            _w.Add(w);
+        }
+        catch { }
+    }
+
+    /// <summary>Currently downloading: display name, bytes so far, total (0 = unknown), how many, where from.</summary>
+    public (string Name, long Bytes, int Count, long Total, string Source)? Current()
+    {
+        var steam = _steam;
         string[] items;
-        lock (_lock) items = _active.ToArray();
+        (string Path, long Size)[] grow;
+        lock (_lock)
+        {
+            items = _active.ToArray();
+            var cutoff = DateTime.Now.AddSeconds(-6);
+            foreach (var k in _growing.Where(g => g.Value.At < DateTime.Now.AddMinutes(-2)).Select(g => g.Key).ToList()) _growing.Remove(k);
+            grow = _growing.Where(g => g.Value.At > cutoff && (g.Value.At - g.Value.Since).TotalSeconds > 3).Select(g => (g.Key, g.Value.Size)).ToArray();
+        }
+        int count = items.Length + grow.Length + (steam != null ? 1 : 0);
+        if (steam != null) return (steam.Name, steam.Done, count, steam.Total, "Steam");
         foreach (var p in items)
         {
             try
@@ -121,11 +169,79 @@ public class DownloadsService : IDisposable
                 string name = Path.GetFileNameWithoutExtension(p);
                 if (Ignore(name)) continue;
                 if (name.StartsWith("Unconfirmed ", StringComparison.OrdinalIgnoreCase)) name = "Download";
-                return (name, fi.Length, items.Length);
+                return (name, fi.Length, count, 0, "");
             }
             catch { }
         }
+        foreach (var (p, size) in grow)
+        {
+            var name = Path.GetFileName(p);
+            if (Ignore(name)) continue;
+            return (name, size, count, 0, "");
+        }
         return null;
+    }
+
+    // ---------------- Steam: progress from the game manifests ----------------
+
+    private sealed class SteamDownload { public string Name; public long Done, Total; }
+
+    private static List<string> _steamLibs;
+
+    private static List<string> SteamLibraries()
+    {
+        if (_steamLibs != null) return _steamLibs;
+        var libs = new List<string>();
+        try
+        {
+            using var k = Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam");
+            var root = (k?.GetValue("SteamPath") as string)?.Replace('/', '\\');
+            if (!string.IsNullOrEmpty(root))
+            {
+                libs.Add(Path.Combine(root, "steamapps"));
+                var vdf = Path.Combine(root, "steamapps", "libraryfolders.vdf");
+                if (File.Exists(vdf))
+                    foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(File.ReadAllText(vdf), "\"path\"\\s+\"([^\"]+)\""))
+                        libs.Add(Path.Combine(m.Groups[1].Value.Replace("\\\\", "\\"), "steamapps"));
+            }
+        }
+        catch { }
+        return _steamLibs = libs.Distinct(StringComparer.OrdinalIgnoreCase).Where(Directory.Exists).ToList();
+    }
+
+    private void PollSteam()
+    {
+        SteamDownload best = null;
+        try
+        {
+            foreach (var lib in SteamLibraries())
+                foreach (var f in Directory.EnumerateFiles(lib, "appmanifest_*.acf"))
+                {
+                    var fi = new FileInfo(f);
+                    if (fi.LastWriteTime < DateTime.Now.AddMinutes(-10)) continue;      // only games touched lately
+                    var t = File.ReadAllText(f);
+                    string V(string key) { var m = System.Text.RegularExpressions.Regex.Match(t, "\"" + key + "\"\\s+\"([^\"]*)\""); return m.Success ? m.Groups[1].Value : ""; }
+                    long.TryParse(V("BytesToDownload"), out var total);
+                    long.TryParse(V("BytesDownloaded"), out var done);
+                    int.TryParse(V("StateFlags"), out var flags);
+                    var name = V("name");
+                    bool running = (flags & 1024) != 0 || (flags & 2) != 0;      // update running / required
+                    if (total > 0 && done < total && running)
+                    {
+                        if (best == null || done > 0) best = new SteamDownload { Name = name, Done = done, Total = total };
+                        _steamLast[name] = (done, total);
+                    }
+                    else if (_steamLast.TryGetValue(name, out var last) && (flags & 4) != 0 && (flags & 1024) == 0)
+                    {
+                        _steamLast.Remove(name);
+                        SteamFinished?.Invoke(name);
+                    }
+                }
+        }
+        catch { }
+        bool changed = (best == null) != (_steam == null);
+        _steam = best;
+        if (changed || best != null) ActiveChanged?.Invoke();
     }
 
     private static bool IsPartial(string p) =>
@@ -149,7 +265,11 @@ public class DownloadsService : IDisposable
         return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
     }
 
-    public void Dispose() => _w?.Dispose();
+    public void Dispose()
+    {
+        foreach (var w in _w) w.Dispose();
+        _steamTimer?.Dispose();
+    }
 }
 
 public class IsleTimer : System.ComponentModel.INotifyPropertyChanged

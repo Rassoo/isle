@@ -124,7 +124,7 @@ internal static class Native
     public class MonitorInfo
     {
         public int Left, Top, Right, Bottom;
-        public int WorkTop;
+        public int WorkTop, WorkBottom;
         public bool Primary;
         public string Name;
     }
@@ -158,7 +158,7 @@ internal static class Native
                 list.Add(new MonitorInfo
                 {
                     Left = mi.rcMonitor.Left, Top = mi.rcMonitor.Top, Right = mi.rcMonitor.Right, Bottom = mi.rcMonitor.Bottom,
-                    WorkTop = mi.rcWork.Top,
+                    WorkTop = mi.rcWork.Top, WorkBottom = mi.rcWork.Bottom,
                     Primary = (mi.dwFlags & 1) != 0,
                     Name = mi.szDevice?.Replace(@"\\.\", "") ?? ""
                 });

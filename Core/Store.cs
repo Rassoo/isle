@@ -132,7 +132,24 @@ public class Settings
     public string TabLabels { get; set; } = "Active";      // Active | All | None
     public string PanelAnimation { get; set; } = "Smooth"; // Smooth | Springy | Fast | Off
     public bool HeaderClock { get; set; } = true;
-    public bool HeaderPrivacy { get; set; } = true;
+    public bool HeaderPrivacy { get; set; } = true;          // (old, both buttons)
+    public bool HeaderMic { get; set; } = true;
+    public bool HeaderCam { get; set; } = true;
+    public bool MicDot { get; set; } = true;                 // dot in the pill while an app listens
+    public bool CamDot { get; set; } = true;                 // dot in the pill while an app films
+    public bool GpuDrawing { get; set; }                     // off: drawn without the graphics card (NVIDIA overlay leaves Isle alone)
+
+    // ---- Home layout ----
+    public List<string> HomeTiles { get; set; } = new() { "area", "full", "ocr", "qr", "color", "plain", "record", "command" };
+    public bool HomeVolume { get; set; } = true;
+
+    // ---- Downloads ----
+    public bool SteamDownloads { get; set; } = true;
+    public string ExtraDownloadFolders { get; set; } = "";   // torrent and other folders, one per line
+
+    // ---- Window layouts ----
+    public bool AutoArrange { get; set; } = true;
+    public List<WindowRule> WindowRules { get; set; } = new();
 
     // ---- Updates ----
     public bool AutoUpdate { get; set; } = true;
@@ -155,6 +172,20 @@ public class LocalEvent
     public int? Reminder { get; set; }                      // minutes before; null = as in settings, -1 = none
     public string Location { get; set; } = "";
     public string Notes { get; set; } = "";
+}
+
+/// <summary>Where an app's window goes: a monitor and a part of it (fractions of its work area).</summary>
+public class WindowRule
+{
+    public string Process { get; set; } = "";       // "Discord", "Spotify"
+    public string Title { get; set; } = "";         // friendly name shown in settings
+    public string Monitor { get; set; } = "";       // DISPLAY1 …
+    public double X { get; set; }
+    public double Y { get; set; }
+    public double W { get; set; } = 1;
+    public double H { get; set; } = 1;
+    public string Layout { get; set; } = "";        // layout key, when placed in a zone
+    public int Zone { get; set; } = -1;
 }
 
 public class CalendarSource
