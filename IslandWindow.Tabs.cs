@@ -126,6 +126,7 @@ public partial class IslandWindow
     private void OnTabShown(object tab)
     {
         if (tab == TabClip) _clipView?.Refresh();
+        if (tab == TabShelf) RefreshRecentShots();
         if (tab == TabWeather) { UpdateWeatherTab(); _wxAnim?.Start(); } else _wxAnim?.Stop();
         if (tab == TabControl) { RefreshControl(); RefreshFocusTile(); }
         if (tab == TabCalendar) RenderCalendar();
@@ -907,14 +908,35 @@ public partial class IslandWindow
     private async void RunTool(string tool)
     {
         if (CaptureOverlay.IsOpen) return;
+        if (tool == "record" && _recorder != null) { StopRecording(); return; }
         bool wasOpen = _expanded;
         Collapse();
-        if (wasOpen && tool is "area" or "full" or "ocr" or "qr" or "color") await Task.Delay(420);   // let the island shrink back first
+        bool hid = false;
+        if (wasOpen && tool is "area" or "full" or "ocr" or "qr" or "color" or "draw" or "record")
+        {
+            // instead of waiting for the close animation: make the open panel invisible at once (one frame), then capture
+            Opacity = 0;
+            hid = true;
+            await Task.Delay(50);
+        }
+        try { RunToolCore(tool); }
+        finally
+        {
+            if (hid) _ = Dispatcher.InvokeAsync(async () => { await Task.Delay(tool == "full" ? 0 : 120); Opacity = 1; });
+        }
+        // like Island: the pill stays visible above the frozen screen
+        if (CaptureOverlay.IsOpen) { await Task.Delay(150); Native.KeepOnTop(_hwnd); }
+    }
 
+    private void RunToolCore(string tool)
+    {
         switch (tool)
         {
+            case "draw":
+                DrawOverlay.Toggle(ScreenshotDone);
+                break;
             case "area":
-                CaptureOverlay.SelectArea(L("Select an area · Esc to cancel"), ScreenshotDone);
+                CaptureOverlay.SelectArea(L("Select an area · Esc to cancel"), ScreenshotDone, _settings.AnnotateScreenshots);
                 break;
             case "full":
                 ScreenshotDone(ScreenCapture.CaptureAll());
@@ -968,46 +990,70 @@ public partial class IslandWindow
                 catch { }
                 break;
             case "record":
-                await Task.Delay(150);
-                InputHelper.PressCombo(0x5B, 0x10, 0x52);   // Win+Shift+R: Windows screen recorder (Snipping Tool)
+                if (_recorder != null) { StopRecording(); break; }
+                if (_settings.RecordWithSnippingTool)
+                {
+                    Thread.Sleep(150);
+                    InputHelper.PressCombo(0x5B, 0x10, 0x52);   // Win+Shift+R: Windows screen recorder (Snipping Tool)
+                    break;
+                }
+                CaptureOverlay.SelectRegion(L("Select what to record · click for the whole screen · Esc to cancel"), r => _ = StartRecording(r));
                 break;
             case "command":
                 _cmd?.Toggle();
                 break;
         }
-        // like Island: the pill stays visible above the frozen screen
-        if (CaptureOverlay.IsOpen) { await Task.Delay(120); Native.KeepOnTop(_hwnd); }
     }
 
-    private void ScreenshotDone(BitmapSource bmp)
+    private async void ScreenshotDone(BitmapSource bmp)
     {
-        _selfImageUntil = DateTime.Now.AddSeconds(2);
-        bool copied = CopyImage(bmp);
+        _selfImageUntil = DateTime.Now.AddSeconds(3);
+        // the card shows at once; the PNG is made once, off the UI thread, and used for both the file and the clipboard
+        string folder = _settings.ScreenshotFolder;
+        var card = new AlertData
+        {
+            Kind = "ok", Title = L("Screenshot ready"), Sub = $"{bmp.PixelWidth}×{bmp.PixelHeight}", Thumb = bmp
+        };
+        string path = null;
         try
         {
-            var path = ScreenCapture.Save(bmp, _settings.ScreenshotFolder);
-            var card = new AlertData
+            var (png, saved) = await Task.Run(() =>
             {
-                Kind = "ok",
-                Title = L("Screenshot ready"),
-                Sub = (copied ? L("On the clipboard and in the folder") : L("In the folder")) + $" · {bmp.PixelWidth}×{bmp.PixelHeight}",
-                Thumb = bmp, OpenPath = path, DragPath = path
-            };
-            card.Actions.Add((null, "\uE838", false, () => { ShowInFolder(path); DismissCard(card); }));
+                var enc = new PngBitmapEncoder();
+                enc.Frames.Add(BitmapFrame.Create(bmp));
+                var ms = new MemoryStream();
+                enc.Save(ms);
+                string pth = null;
+                try { pth = ScreenCapture.SavePng(ms.ToArray(), folder); } catch { }
+                return (ms, pth);
+            });
+            path = saved;
+            bool copied = CopyImage(bmp, png);
+            card.Sub = (copied && path != null ? L("On the clipboard and in the folder") : path != null ? L("In the folder") : L("On the clipboard")) + $" · {bmp.PixelWidth}×{bmp.PixelHeight}";
+            card.OpenPath = path; card.DragPath = path;
+            if (path != null) card.Actions.Add((null, "\uE838", false, () => { ShowInFolder(path); DismissCard(card); }));
             ShowCard(card, 6);
+            if (PageShelf.IsVisible) RefreshRecentShots();
         }
         catch (Exception ex) { Alert("error", L("Couldn't save the screenshot"), ex.Message, 5); }
     }
 
-    /// <summary>Puts an image on the clipboard the way Paint, Telegram and browsers all understand: opaque DIB + PNG.</summary>
-    private static bool CopyImage(BitmapSource bmp)
+    private static bool CopyImage(BitmapSource bmp, MemoryStream png = null)
     {
-        var opaque = new FormatConvertedBitmap(bmp, PixelFormats.Bgr32, null, 0);
-        opaque.Freeze();
-        var png = new MemoryStream();
-        var enc = new PngBitmapEncoder();
-        enc.Frames.Add(BitmapFrame.Create(opaque));
-        enc.Save(png);
+        BitmapSource opaque = bmp;
+        if (bmp.Format != PixelFormats.Bgr32)
+        {
+            var conv = new FormatConvertedBitmap(bmp, PixelFormats.Bgr32, null, 0);
+            conv.Freeze();
+            opaque = conv;
+        }
+        if (png == null)
+        {
+            png = new MemoryStream();
+            var enc = new PngBitmapEncoder();
+            enc.Frames.Add(BitmapFrame.Create(opaque));
+            enc.Save(png);
+        }
         for (int i = 0; i < 10; i++)
         {
             try

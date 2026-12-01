@@ -45,7 +45,7 @@ public partial class IslandWindow : Window
     private double ExpandedW => Math.Clamp(_settings?.PanelWidth ?? 688, 600, 840);
     private static readonly string[] HotkeyActions =
         { "ToggleIsland", "CommandBar", "Clipboard", "PastePlain", "MicMute", "ClickThrough", "NextPillStyle",
-          "ScreenshotArea", "ScreenshotFull", "ScreenText", "QrCode", "ColorPicker" };
+          "ScreenshotArea", "ScreenshotFull", "ScreenText", "QrCode", "ColorPicker", "DrawOnScreen", "RecordScreen" };
 
     // data
     private readonly Settings _settings;
@@ -93,6 +93,8 @@ public partial class IslandWindow : Window
         public List<Color> History;
         public List<(string Label, string Glyph, bool Primary, Action Act)> Actions = new();
         public bool Sticky;
+        public bool RoundThumb;              // a person's picture (notifications)
+        public Action OnClick;               // clicking the card (opens the app that sent the notification)
         public DateTime Until;
         public int Rings;
     }
@@ -210,6 +212,18 @@ public partial class IslandWindow : Window
             _settings.Version = 7;
             Store.Save("settings.json", _settings);
         }
+        if (_settings.Version < 8)
+        {
+            if (!_settings.Hotkeys.ContainsKey("DrawOnScreen")) _settings.Hotkeys["DrawOnScreen"] = "Ctrl+Alt+D";
+            _settings.Version = 8;
+            Store.Save("settings.json", _settings);
+        }
+        if (_settings.Version < 9)
+        {
+            if (!_settings.Hotkeys.ContainsKey("RecordScreen")) _settings.Hotkeys["RecordScreen"] = "Ctrl+Alt+R";
+            _settings.Version = 9;
+            Store.Save("settings.json", _settings);
+        }
         if (_settings.Version < 5)
         {
             if (string.IsNullOrEmpty(_settings.Ps5Ip)) _settings.Ps5Ip = "192.168.1.10";   // Andrii's PS5 (found while pairing)
@@ -302,6 +316,8 @@ public partial class IslandWindow : Window
             case "ScreenText": RunTool("ocr"); break;
             case "QrCode": RunTool("qr"); break;
             case "ColorPicker": RunTool("color"); break;
+            case "DrawOnScreen": RunTool("draw"); break;
+            case "RecordScreen": RunTool("record"); break;
             case "NextPillStyle":
                 _settings.MusicPill = _settings.MusicPill switch { "TitleTime" => "Normal", "Normal" => "Title", _ => "TitleTime" };
                 SaveSettings();
@@ -348,6 +364,8 @@ public partial class IslandWindow : Window
             ("Text from the screen", "🔤", () => Later("ocr")),
             ("QR code from the screen", "▦", () => Later("qr")),
             ("Colour picker", "🎨", () => Later("color")),
+            ("Draw on the screen", "✏", () => Later("draw")),
+            ("Record the screen", "⏺", () => Later("record")),
             ("Screenshots folder", "📂", OpenScreenshotsFolder),
             ("Clipboard history", "📋", () => Expand("Clipboard")),
             ("Paste without formatting", "📋", PastePlainText),
@@ -572,6 +590,7 @@ public partial class IslandWindow : Window
         if (!_expanded && CurrentAlert is { } al)
         {
             if (al.OpenPath != null && File.Exists(al.OpenPath)) LauncherService.Open(al.OpenPath);
+            try { al.OnClick?.Invoke(); } catch { }
             if (!al.Sticky) DismissCard(al);       // reminders and timers are only closed with their ✓
             return;
         }
@@ -697,7 +716,7 @@ public partial class IslandWindow : Window
     private double TabHeight()
     {
         if (TabClip?.IsChecked == true) return 380;
-        if (TabShelf?.IsChecked == true) return 340;
+        if (TabShelf?.IsChecked == true) return 340 + (RecentShotsBox?.Visibility == Visibility.Visible ? 106 : 0);
         if (TabText?.IsChecked == true) return 360;
         if (TabNotes?.IsChecked == true) return 390;
         if (TabWeather?.IsChecked == true) return 420;
@@ -771,21 +790,12 @@ public partial class IslandWindow : Window
             }
         }
 
-        if (_secs % 2 == 0 && (_settings.MicDot || _settings.CamDot))
-        {
-            var mic = Privacy.MicUsers();
-            var cam = Privacy.CameraUsers();
-            _micOn = _settings.MicDot && mic.Count > 0;
-            _camOn = _settings.CamDot && cam.Count > 0;
-            _micApps = string.Join(", ", mic.Distinct());
-            _camApps = string.Join(", ", cam.Distinct());
-            var who = $"mic: {string.Join(", ", mic)} | camera: {string.Join(", ", cam)}";
-            if (who != _privacyWho)
+        if (_secs % 2 == 0 && (_settings.MicDot || _settings.CamDot) && Interlocked.Exchange(ref _privacyBusy, 1) == 0)
+            _ = Task.Run(() => (Privacy.MicUsers(), Privacy.CameraUsers())).ContinueWith(t =>
             {
-                _privacyWho = who;
-                try { File.AppendAllText(System.IO.Path.Combine(AppContext.BaseDirectory, "privacy.log"), $"[{DateTime.Now:HH:mm:ss}] {who}\n"); } catch { }
-            }
-        }
+                Interlocked.Exchange(ref _privacyBusy, 0);
+                if (t.IsCompletedSuccessfully) ApplyPrivacy(t.Result.Item1, t.Result.Item2);
+            }, TaskScheduler.FromCurrentSynchronizationContext());
         if (_secs % 1800 == 0) _ = _weather.RefreshAsync(_settings.City);
         // another app may have released a shortcut we wanted (e.g. the original Island was closed)
         if (_secs % 10 == 0 && _settings.Hotkeys.Any(kv => !string.IsNullOrEmpty(kv.Value) && !HotkeyWorks(kv.Key)))
@@ -793,9 +803,14 @@ public partial class IslandWindow : Window
         if (_secs % 3 == 0 && !_expanded) Native.KeepOnTop(_hwnd);
         if (_secs % 30 == 0 && _sticky.FirstOrDefault() is { } ring && ring.Rings < 3) { ring.Rings++; SystemSounds.Asterisk.Play(); }
         if (_secs % 3 == 0) _switcher?.KeepOnTop();
-        if (_secs % 5 == 0) Native.HideFromCapture(_hwnd, _settings.HideFromCapture);
+        if (_secs % 5 == 0) Native.HideFromCapture(_hwnd, _settings.HideFromCapture || _recorder != null);
+        if (_recorder != null) RecordingTick();
         if (_secs % 2 == 0) _ = _media.PollAsync();
-        if (_secs % 4 == 0) _spectrum.FollowDefaultDevice();   // keep it as set, whatever re-created the window
+        if (_secs % 2 == 0) { UpdateLiquid(); CheckElsewhere(); }
+        if (_secs == 12) DebugLog($"notifications: {NotificationsStatus ?? "off"}");                     // play/pause noticed by polling, not only by events
+        if (_secs % 4 == 0) _spectrum.FollowDefaultDevice();
+        if (_secs % 120 == 0 && _settings.LiquidEdge && _media.HasMedia && _media.IsPlaying)
+            DebugLog($"waves: playing={_media.IsPlaying} running={_spectrum.Running} dev={_spectrum.DeviceName} fmt={_spectrum.Format} start=[{_spectrum.StartInfo}] packets={_spectrum.Packets} meter={_spectrum.UsingMeter} peak={_spectrum.LastPeak:0.000} frames={_spectrum.Frames} restarts={_spectrum.Restarts} energy={_spectrum.Energy:0.00} err={_spectrum.LastError}");
 
         // watchdog: something (a screen recorder, a remote-control session, Explorer restarting) hid our window
         if (!IsVisible) Show();
@@ -874,6 +889,8 @@ public partial class IslandWindow : Window
             "focus" => ("\uE823", Color.FromRgb(0xFF, 0x6B, 0x5B)),
             "device" => ("\uE7FC", Color.FromRgb(0x30, 0xD1, 0x58)),
             "update" => ("\uE898", Color.FromRgb(0x0A, 0x84, 0xFF)),
+            "notify" => ("\uE8BD", Color.FromRgb(0x0A, 0x84, 0xFF)),
+            "rec" => ("\uE7C8", Color.FromRgb(0xFF, 0x45, 0x3A)),
             _ => ("i", Color.FromRgb(0x0A, 0x84, 0xFF))
         };
         bool letter = glyph.Length == 1 && glyph[0] < 0x100;
@@ -890,7 +907,8 @@ public partial class IslandWindow : Window
         {
             ToastThumb.Width = a.ThumbIsIcon ? 40 : 84;
             ToastThumb.Height = a.ThumbIsIcon ? 40 : 50;
-            ToastThumb.Background = new ImageBrush(a.Thumb) { Stretch = a.ThumbIsIcon ? Stretch.Uniform : Stretch.UniformToFill };
+            ToastThumb.Background = new ImageBrush(a.Thumb) { Stretch = a.ThumbIsIcon && !a.RoundThumb ? Stretch.Uniform : Stretch.UniformToFill };
+            ToastThumb.CornerRadius = new CornerRadius(a.RoundThumb ? 20 : 8);
             ToastThumb.Tag = a.DragPath;
         }
         ToastSwatch.Visibility = a.Swatch != null ? Visibility.Visible : Visibility.Collapsed;
@@ -1087,6 +1105,21 @@ public partial class IslandWindow : Window
         }
     }
 
+    private int _privacyBusy;
+    private void ApplyPrivacy(List<string> mic, List<string> cam)
+    {
+        _micOn = _settings.MicDot && mic.Count > 0;
+        _camOn = _settings.CamDot && cam.Count > 0;
+        _micApps = string.Join(", ", mic.Distinct());
+        _camApps = string.Join(", ", cam.Distinct());
+        var who = $"mic: {string.Join(", ", mic)} | camera: {string.Join(", ", cam)}";
+        if (who != _privacyWho)
+        {
+            _privacyWho = who;
+            try { File.AppendAllText(System.IO.Path.Combine(AppContext.BaseDirectory, "privacy.log"), $"[{DateTime.Now:HH:mm:ss}] {who}\n"); } catch { }
+        }
+    }
+
     private void EnsureLiquidTimer()
     {
         if (_liquidTimer != null) return;
@@ -1134,6 +1167,7 @@ public partial class IslandWindow : Window
         float total = 0;
         if (_liquid != null)
         {
+            if (_spectrum.UsingMeter) _spectrum.PollMeter();
             var target = _spectrum.Running ? _spectrum.Read() : new float[SpectrumService.Bands];
             double en = _spectrum.Running ? _spectrum.Energy : 0, bt = _spectrum.Running ? _spectrum.Beat : 0;
             _energy += (en - _energy) * (en > _energy ? 0.45 : 0.12);
@@ -1152,8 +1186,13 @@ public partial class IslandWindow : Window
             _liquidTimer.Stop();
             _liquidTimer = null;
         }
+        // silence (a pause between songs, sound on another device): the edge is flat — don't redraw the same shape 30 times a second
+        bool flat = total < 0.01f && _pull < 0.005 && _beat < 0.005;
+        if (flat && _wasFlat) return;
+        _wasFlat = flat;
         UpdateNotchGeometry();
     }
+    private bool _wasFlat;
 
     /// <summary>Theme, island colour and shape.</summary>
     private void ApplyTheme()
@@ -1410,6 +1449,10 @@ public partial class IslandWindow : Window
         double h = toast ? CardHeight(CurrentAlert) : music ? 34 : CompactH;
         BatteryBox.Visibility = showBattery ? Visibility.Visible : Visibility.Collapsed;
 
+        // music that plays on the phone / a speaker: a device icon instead of dancing bars
+        bool elsewhere = showEq && PlayingElsewhere;
+        if (elsewhere) showEq = false;
+        ElsewhereGlyph.Visibility = elsewhere ? Visibility.Visible : Visibility.Collapsed;
         Equalizer.Visibility = showEq ? Visibility.Visible : Visibility.Collapsed;
         bool eqOn = showEq && !_expanded && Pill.Visibility == Visibility.Visible;
         if (eqOn && !_eq.IsEnabled) _eq.Start();
@@ -1585,7 +1628,7 @@ public partial class IslandWindow : Window
 
     private void UpdateMedia()
     {
-        SourceLabel.Text = SourceLabelC.Text = _media.HasMedia ? _media.AppName.ToUpperInvariant() : "";
+        UpdateSourceLabel();
         PlayersCount.Text = PlayersCountC.Text = _media.Players.Count.ToString();
         PlayersBadge.Visibility = _media.Players.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (PlayersPanel.Visibility == Visibility.Visible) PlayersList.ItemsSource = _media.Players;
@@ -2150,6 +2193,7 @@ public partial class IslandWindow : Window
         DebugLog($"capture: hide={_settings.HideFromCapture} affinity=0x{aff:X}");
         ApplyTheme();
         UpdateLiquid();
+        ApplyNotifications();
         ApplySwitcher();
         ApplyOpacity();
         PlaceWindow();
@@ -2457,6 +2501,8 @@ public partial class IslandWindow : Window
         OutputPanel.Visibility = Visibility.Collapsed;
         PlayersList.ItemsSource = _media.Players;
         PlayersPanel.Visibility = PlayersPanel.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+        // fresh covers and titles (the list updates itself when they arrive)
+        if (PlayersPanel.Visibility == Visibility.Visible) _ = _media.RefreshAsync();
     }
 
     private void PlayersClose_Click(object sender, RoutedEventArgs e) => PlayersPanel.Visibility = Visibility.Collapsed;

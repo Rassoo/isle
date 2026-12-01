@@ -793,7 +793,7 @@ public partial class IslandWindow
 
     /// <summary>While focusing, only things that need you get through.</summary>
     private bool MutedByFocus(string kind) =>
-        Focusing && _settings.FocusSilence && kind is not ("remind" or "timer" or "calendar" or "focus" or "warn" or "error" or "update");
+        Focusing && _settings.FocusSilence && kind is not ("remind" or "timer" or "calendar" or "focus" or "warn" or "error" or "update" or "rec");
 
     private void FocusTile_Click(object sender, RoutedEventArgs e)
     {

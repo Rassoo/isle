@@ -41,6 +41,8 @@ public class Settings
         ["ScreenText"] = "Ctrl+Alt+O",
         ["QrCode"] = "Ctrl+Alt+Q",
         ["ColorPicker"] = "Ctrl+Alt+C",
+        ["DrawOnScreen"] = "Ctrl+Alt+D",
+        ["RecordScreen"] = "Ctrl+Alt+R",
     };
 
     // ---- Weather ----
@@ -98,6 +100,17 @@ public class Settings
     public bool HideFromCapture { get; set; } = true;          // Isle is invisible in screenshots and recordings
     public string Language { get; set; } = "";              // "" = Windows language, en | ru | uk | fr
     public string ScreenshotFolder { get; set; } = "";
+    public bool AnnotateScreenshots { get; set; } = true;
+    public bool RecentShots { get; set; } = true;
+    public int RecordFps { get; set; } = 30;
+    public bool RecordCursor { get; set; } = true;
+    public bool RecordWithSnippingTool { get; set; }
+    public bool Notifications { get; set; } = true;          // Windows notifications as island cards
+    public bool NotifyHideText { get; set; }                  // only "Telegram · new notification", no message text
+    public int NotifySeconds { get; set; } = 5;
+    public List<string> NotifyMuted { get; set; } = new();
+    public bool InstallDeclined { get; set; }                  // "just run it from here" was chosen once            // recent screenshots strip on the Shelf tab
+    public bool ElsewhereBadge { get; set; } = true;         // "playing on another device" badge     // arrow / box / pen inside the selection before saving
     public bool MediaPlayer { get; set; } = true;
     public bool ShelfModule { get; set; } = true;
     public bool Launcher { get; set; } = true;
@@ -319,8 +332,12 @@ public static class Store
         return new T();
     }
 
+    /// <summary>Set while importing settings: the running Isle must not save its old state over the new files.</summary>
+    public static bool Frozen;
+
     public static void Save<T>(string name, T value)
     {
+        if (Frozen) return;
         try
         {
             Directory.CreateDirectory(Dir);

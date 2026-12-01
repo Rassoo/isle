@@ -363,6 +363,40 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>Island colour: a row of round swatches like Island, the last one opens a hue slider.</summary>
+    /// <summary>
+    /// The real island, mirrored live at the top of the page: every change below shows up here at once —
+    /// colour, shape, size, what the pill shows, even the music waves.
+    /// </summary>
+    private void LivePreview()
+    {
+        if (_filter != null) return;
+        var pill = _island.PillElement;
+        var mirror = new System.Windows.Shapes.Rectangle
+        {
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Height = 96,
+            Fill = new VisualBrush(pill) { Stretch = Stretch.None, AlignmentX = AlignmentX.Center, AlignmentY = AlignmentY.Top }
+        };
+        mirror.SetBinding(WidthProperty, new System.Windows.Data.Binding("ActualWidth") { Source = pill, Converter = new PlusConverter(60) });
+        var wall = new LinearGradientBrush(Color.FromRgb(0x1E, 0x2A, 0x5A), Color.FromRgb(0x6B, 0x2E, 0x7A), new Point(0, 0), new Point(1, 1));
+        var grid = new Grid { Height = 112 };
+        grid.Children.Add(mirror);
+        grid.Children.Add(new TextBlock
+        {
+            Text = L("Live preview"), FontSize = 11, Foreground = new SolidColorBrush(Color.FromArgb(0xAA, 255, 255, 255)),
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(12, 0, 0, 8)
+        });
+        var box = new Border { Background = wall, CornerRadius = new CornerRadius(16), ClipToBounds = true, Child = grid, Margin = new Thickness(0, 0, 0, 14) };
+        Body.Children.Add(box);
+    }
+
+    private sealed class PlusConverter : System.Windows.Data.IValueConverter
+    {
+        private readonly double _add;
+        public PlusConverter(double add) => _add = add;
+        public object Convert(object v, Type t, object p, System.Globalization.CultureInfo c) => v is double d ? d + _add : v;
+        public object ConvertBack(object v, Type t, object p, System.Globalization.CultureInfo c) => v;
+    }
+
     private void ColorRow()
     {
         const string title = "Island colour", desc = "Your own colour instead of the theme's. Text on the island turns light or dark by itself.";
@@ -442,6 +476,7 @@ public partial class SettingsWindow : Window
     private void Appearance()
     {
         Header("Appearance", "The island's shape and colours.");
+        LivePreview();
         Group("Island");
         Seg("Island shape", "Notch: fused to the top edge. Capsule: floats just below it.", new[] { ("Notch", "Notch"), ("Capsule", "Capsule") }, () => S.IslandShape, v => S.IslandShape = v);
         Seg("Island theme", "Colours of the island itself", new[] { ("Dark", "Dark"), ("Light", "Light"), ("Like Windows", "System") },
@@ -452,6 +487,7 @@ public partial class SettingsWindow : Window
         Toggle("Liquid edge", "While music plays the bottom edge moves with the sound: higher when it's loud, a punch on every bass hit",
             () => S.LiquidEdge, v => S.LiquidEdge = v);
         Toggle("Colours from the album cover", "While music plays the pill glows in the cover's colour", () => S.AlbumColors, v => S.AlbumColors = v);
+        Toggle("Show when music plays on another device", "Spotify Connect, a speaker, casting: a device icon instead of the bars, and a tag in the player", () => S.ElsewhereBadge, v => S.ElsewhereBadge = v);
 
         Group("Transparency");
         SliderRow("Collapsed island", "The pill and its cards", 0, 80,
@@ -463,6 +499,7 @@ public partial class SettingsWindow : Window
     private void PillSection()
     {
         Header("Collapsed pill", "What the small island shows.");
+        LivePreview();
         Group("When nothing is happening");
         Toggle("Clock", null, () => S.ShowClock, v => S.ShowClock = v);
         Toggle("Seconds", "21:05:09 instead of 21:05", () => S.ShowSeconds, v => S.ShowSeconds = v);
@@ -605,6 +642,8 @@ public partial class SettingsWindow : Window
         ("ScreenText", "Text from the screen (OCR)", null, "Screen"),
         ("QrCode", "QR code from the screen", null, "Screen"),
         ("ColorPicker", "Colour picker", null, "Screen"),
+        ("RecordScreen", "Record the screen", "An area or a whole monitor to MP4 · press again to stop", "Screen"),
+        ("DrawOnScreen", "Draw on the screen", "Pen, arrows, boxes on top of everything · Esc closes", "Screen"),
         ("PastePlain", "Paste without formatting", "Text from Word or a website without fonts and colours", "Other"),
         ("MicMute", "Microphone: mute / unmute", "The microphone chosen in Sound, or all of them", "Other"),
         ("ClickThrough", "Click-through mode: on / off", null, "Other"),
@@ -746,6 +785,17 @@ public partial class SettingsWindow : Window
     private void Live()
     {
         Header("Live events", "Small cards the pill shows when something happens.");
+        Group("Notifications from apps");
+        Toggle("Show notifications in the island", "Telegram, Discord, WhatsApp, Outlook… as a card in the pill, with the sender's picture. Click the card to open the app.",
+            () => S.Notifications, v => S.Notifications = v);
+        Toggle("Hide the message text", "Only \"Telegram · new notification\" — nothing private on screen", () => S.NotifyHideText, v => S.NotifyHideText = v);
+        SliderRow("How long a notification stays", null, 2, 15, () => S.NotifySeconds, v => S.NotifySeconds = (int)Math.Round(v), v => $"{Math.Round(v)} s");
+        TextRow("Apps that stay quiet in the island", "One app name per line, e.g. Discord. The 🔕 button on a card adds the app here.",
+            () => string.Join("\n", S.NotifyMuted ?? new()), v => S.NotifyMuted = v.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList(), multiline: true);
+        if (_filter == null && S.Notifications && _island.NotificationsStatus is { } st && st != "ok")
+            Row("⚠ " + L("Can't read notifications"), st, null);
+        if (_filter == null)
+            Row("Tip", "Windows still shows its own banner too. To see a message only in the island: Windows Settings → Notifications → the app → turn off \"Show notification banners\" and keep \"Show in notification centre\" on.", null);
         Group("Cards");
         Seg("How long cards stay", "Timers and reminders always wait for you", new[] { ("Shorter", "Short"), ("Normal", "Normal"), ("Longer", "Long") },
             () => S.CardDuration, v => S.CardDuration = v);
@@ -825,6 +875,13 @@ public partial class SettingsWindow : Window
         Group("Screenshots");
         TextRow("Screenshot folder", @"Full path, e.g. C:\Users\Name\Desktop. Empty — Pictures\Screenshots\Isle.",
             () => S.ScreenshotFolder, v => S.ScreenshotFolder = v);
+        Toggle("Mark up the selection", "After selecting an area: arrow, box, pen, highlighter, blur, text and numbered steps right on it. Enter or ✓ saves; a click without dragging takes the whole monitor.", () => S.AnnotateScreenshots, v => S.AnnotateScreenshots = v);
+        Toggle("Recent screenshots on the Shelf", "The last 8 screenshots and recordings: drag one into a chat, click to open, right-click to copy", () => S.RecentShots, v => S.RecentShots = v);
+        Group("Screen recording");
+        Seg("Frames per second", "60 is smoother for games and animations, 30 makes smaller files", new[] { ("30", "30"), ("60", "60") },
+            () => S.RecordFps.ToString(), v => S.RecordFps = int.Parse(v));
+        Toggle("Show the mouse pointer", null, () => S.RecordCursor, v => S.RecordCursor = v);
+        Toggle("Use the Windows Snipping Tool recorder instead", "Records with sound, but in a separate window", () => S.RecordWithSnippingTool, v => S.RecordWithSnippingTool = v);
     }
 
     // ---------------- building blocks for the visual sections ----------------
@@ -870,7 +927,7 @@ public partial class SettingsWindow : Window
     private static readonly (string Key, string Glyph, string Label)[] HomeTileDefs =
     {
         ("area", "\uE7A8", "Area"), ("full", "\uE7F4", "Full screen"), ("ocr", "\uE8A5", "Screen text"), ("qr", "\uED14", "QR code"),
-        ("color", "\uEF3C", "Color picker"), ("plain", "\uE75C", "Plain text"), ("record", "\uE714", "Record"), ("command", "\uE721", "Command"),
+        ("color", "\uEF3C", "Color picker"), ("plain", "\uE75C", "Plain text"), ("record", "\uE714", "Record"), ("command", "\uE721", "Command"), ("draw", "\uEDFB", "Draw"),
     };
 
     private void Modules()
@@ -1144,7 +1201,53 @@ public partial class SettingsWindow : Window
         TextRow("Update source", "GitHub repository with Isle releases (owner/name). Leave empty for the default.",
             () => S.UpdateRepo, v => S.UpdateRepo = v, placeholder: "andrii/isle");
         Row("Data folder", @"Settings, notes, clipboard and shelf — %AppData%\Isle", SmallButton("Open", _island.OpenDataFolder));
+
+        Group("Install & move");
+        Row("Installed", Installer.RunningInstalled
+                ? L("Yes — in the Start menu and in Windows Settings → Apps, where you can uninstall it")
+                : L("Running from") + " " + System.IO.Path.GetDirectoryName(Environment.ProcessPath),
+            Installer.RunningInstalled ? null : SmallButton("Install", () =>
+            {
+                try { _island.SaveSettings(); Installer.InstallAndRestart(); }
+                catch (Exception ex) { MessageBox.Show(this, ex.Message, "Isle"); }
+            }));
+        Row("Export settings", "Everything you set up, in one .isle file: for a new PC or to give a friend your setup",
+            SmallButton("Export…", () => ExportSettings(false)));
+        Row("Export everything", "Settings plus notes, launcher, calendar plans, window layouts",
+            SmallButton("Export…", () => ExportSettings(true)));
+        Row("Import", "Takes the settings from an .isle file; Isle restarts", SmallButton("Import…", ImportSettings));
         Row("Network", "Only weather (MET Norway, Open-Meteo), exchange rates (open.er-api.com) and phone transfer on your home Wi-Fi. Everything else stays on this PC.", null);
+    }
+
+    private void ExportSettings(bool everything)
+    {
+        var dlg = new Microsoft.Win32.SaveFileDialog
+        {
+            FileName = everything ? $"Isle backup {DateTime.Now:yyyy-MM-dd}.isle" : "Isle settings.isle",
+            Filter = "Isle settings (*.isle)|*.isle", DefaultExt = ".isle"
+        };
+        if (dlg.ShowDialog(this) != true) return;
+        try
+        {
+            _island.SaveSettings();
+            Installer.Export(dlg.FileName, everything);
+            _island.Notify("ok", L("Settings exported"), System.IO.Path.GetFileName(dlg.FileName));
+        }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, "Isle"); }
+    }
+
+    private void ImportSettings()
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog { Filter = "Isle settings (*.isle)|*.isle" };
+        if (dlg.ShowDialog(this) != true) return;
+        try
+        {
+            Store.Frozen = true;     // nothing may write the old settings over the imported ones on the way out
+            int n = Installer.Import(dlg.FileName);
+            if (n == 0) { Store.Frozen = false; MessageBox.Show(this, L("There are no Isle settings in this file."), "Isle"); return; }
+            Installer.RestartIsle();
+        }
+        catch (Exception ex) { Store.Frozen = false; MessageBox.Show(this, ex.Message, "Isle"); }
     }
 
     private string UpdateStatus()

@@ -18,13 +18,14 @@ Isle sits at the top of your screen like the iPhone's Dynamic Island. It stays s
 - **Lyrics** — the line being sung, in time with the song
 - **Meetings** — "Standup · 12 min" before your next event, with a Join button for Meet, Zoom and Teams
 - **Focus** — a Pomodoro countdown that keeps small notifications quiet
+- **Notifications** — Telegram, Discord, WhatsApp, Outlook… as island cards with the sender's picture
 - **Live cards** — screenshots, downloads, timers, reminders, colour picker, low battery, keyboard layout, Caps Lock
 - **Weather**, clock, laptop battery and your controller's charge
 
 ### In the panel
 - **Home** — player with lyrics, volume per app and output, app launcher
 - **Clipboard** — text and image history, pinned items, paste without formatting
-- **Shelf** — drop files on the island to keep them handy
+- **Shelf** — drop files on the island to keep them handy; your recent screenshots, ready to drag into a chat
 - **Notes**, a big timer and reminders
 - **Weather** — hourly and weekly forecast
 - **Calendar** — your own plans ("Gym tomorrow 18:00") plus Google, Outlook or iCloud
@@ -32,7 +33,8 @@ Isle sits at the top of your screen like the iPhone's Dynamic Island. It stays s
 
 ### Also
 - Command bar (Alt+Space): apps, files, calculator, currency
-- Screenshots, text from the screen (OCR), QR codes
+- Screenshots with mark-up right on the selection: arrows, boxes, blur, text, numbered steps
+- Screen recording to MP4, text from the screen (OCR), QR codes
 - Monitor input switcher (PC ⇄ console) for DDC/CI monitors
 - Notch or capsule shape, any colour, light / dark, size and position
 - English, Українська, Русский, Français
@@ -41,7 +43,8 @@ Isle sits at the top of your screen like the iPhone's Dynamic Island. It stays s
 ## Install
 1. Download **Isle.exe** from [Releases](https://github.com/Rassoo/isle/releases/latest).
 2. Run it. Windows may show *"Windows protected your PC"* — click **More info → Run anyway** (the app isn't code-signed).
-3. Isle adds itself to the Start menu and the desktop. Settings: hover the island → ⚙.
+3. Click **Yes** to install: Isle goes to the Start menu, starts with Windows and updates itself. Remove it any time in Windows Settings → Apps. Settings: hover the island → ⚙.
+4. Moving to a new PC? Settings → Updates & about → **Export settings**, then **Import** on the new one.
 
 Windows 10 (2004+) or Windows 11, 64-bit. Nothing else to install.
 

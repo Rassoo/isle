@@ -121,16 +121,126 @@ public class MediaService
             GlobalSystemMediaTransportControlsSession next = null;
             if (!string.IsNullOrEmpty(PinnedAppId))
                 next = all.FirstOrDefault(s => s.SourceAppUserModelId == PinnedAppId);
-            if (next == null)
-            {
-                var cur = _mgr?.GetCurrentSession();
-                next = cur == null ? null : all.FirstOrDefault(a => a.SourceAppUserModelId == cur.SourceAppUserModelId);
-                next ??= all.FirstOrDefault(s => IsPlayingSession(s)) ?? all.FirstOrDefault();
-            }
+            next ??= AutoChoice(all);
             _session = next;
         }
         catch { _session = null; }
         _ = RefreshAsync();
+    }
+
+    // ---------- Auto: follow the player you can actually hear ----------
+
+    private readonly Dictionary<string, DateTime> _lastHeard = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Process name a player's audio comes from ("Spotify.exe" → spotify, "Chrome" → chrome).</summary>
+    private static string ProcKey(string appId)
+    {
+        var f = FriendlyName(appId).ToLowerInvariant();
+        return f switch
+        {
+            "google chrome" => "chrome", "microsoft edge" => "msedge", "opera gx" => "opera", "media player" => "microsoft.media.player",
+            _ => f.Replace(" ", "")
+        };
+    }
+
+    /// <summary>Notes which apps are making sound right now (not muted, level above silence).</summary>
+    private void ListenToApps()
+    {
+        try
+        {
+            // a fresh enumerator each time: this runs on Windows' event threads as well as the UI thread.
+            // Every active output, not just the default: Spotify can be set to play on the headphones only.
+            using var en = new NAudio.CoreAudioApi.MMDeviceEnumerator();
+            foreach (var dev in en.EnumerateAudioEndPoints(NAudio.CoreAudioApi.DataFlow.Render, NAudio.CoreAudioApi.DeviceState.Active))
+            {
+                try
+                {
+                    var sessions = dev.AudioSessionManager.Sessions;
+                    for (int i = 0; i < sessions.Count; i++)
+                    {
+                        var a = sessions[i];
+                        try
+                        {
+                            var name = ProcName((int)a.GetProcessID);
+                            if (name == null) continue;
+                            if (a.SimpleAudioVolume.Mute || a.SimpleAudioVolume.Volume < 0.01f)
+                            {
+                                lock (_lastHeard) _lastMuted[name] = DateTime.Now;
+                                continue;
+                            }
+                            if (a.AudioMeterInformation.MasterPeakValue < 0.002f) continue;
+                            lock (_lastHeard) _lastHeard[name] = DateTime.Now;
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
+                finally { dev.Dispose(); }
+            }
+        }
+        catch { }
+    }
+
+    private readonly Dictionary<string, DateTime> _lastMuted = new();
+
+    private static bool KeyMatch(string a, string key) => a == key || a.StartsWith(key) || key.StartsWith(a);
+
+    private bool MutedLately(GlobalSystemMediaTransportControlsSession s, double seconds = 6)
+    {
+        var key = ProcKey(s.SourceAppUserModelId);
+        lock (_lastHeard) return _lastMuted.Any(kv => KeyMatch(kv.Key, key) && (DateTime.Now - kv.Value).TotalSeconds < seconds);
+    }
+
+    private DateTime _playingSince;
+    private bool _pollPlaying;
+
+    /// <summary>
+    /// The player says it's playing, but none of its sound has reached any output of this PC for a while:
+    /// it plays on the phone or a speaker (Spotify Connect, casting). Muted players don't count.
+    /// </summary>
+    public bool PlayingElsewhere { get; private set; }
+
+    // process id → name, so the 2-second check doesn't open every audio process again and again
+    private readonly Dictionary<int, (string Name, DateTime At)> _procNames = new();
+    private string ProcName(int pid)
+    {
+        lock (_procNames)
+        {
+            if (_procNames.TryGetValue(pid, out var v) && (DateTime.Now - v.At).TotalMinutes < 10) return v.Name;
+        }
+        string name = null;
+        try { name = System.Diagnostics.Process.GetProcessById(pid).ProcessName.ToLowerInvariant(); } catch { }
+        lock (_procNames)
+        {
+            if (_procNames.Count > 200) _procNames.Clear();
+            _procNames[pid] = (name, DateTime.Now);
+        }
+        return name;
+    }
+
+    private bool Heard(GlobalSystemMediaTransportControlsSession s, double seconds = 5)
+    {
+        var key = ProcKey(s.SourceAppUserModelId);
+        lock (_lastHeard) return _lastHeard.Any(kv => (kv.Key == key || kv.Key.StartsWith(key) || key.StartsWith(kv.Key)) && (DateTime.Now - kv.Value).TotalSeconds < seconds);
+    }
+
+    /// <summary>
+    /// Which player Auto follows: one you can hear (playing, not muted, actually making sound) beats one that is only
+    /// "playing" — so a muted YouTube tab loses to Spotify. Then whatever plays, then Windows' own choice.
+    /// The current one is kept while it still qualifies, so the island doesn't flip back and forth.
+    /// </summary>
+    private GlobalSystemMediaTransportControlsSession AutoChoice(List<GlobalSystemMediaTransportControlsSession> all)
+    {
+        ListenToApps();
+        var playing = all.Where(IsPlayingSession).ToList();
+        var audible = playing.Where(s => Heard(s)).ToList();
+        var cur = _session == null ? null : all.FirstOrDefault(a => a.SourceAppUserModelId == _session.SourceAppUserModelId);
+        if (audible.Count > 0)
+            return audible.FirstOrDefault(a => a.SourceAppUserModelId == cur?.SourceAppUserModelId) ?? audible[0];
+        if (playing.Count > 0)
+            return playing.FirstOrDefault(a => a.SourceAppUserModelId == cur?.SourceAppUserModelId) ?? playing[0];
+        var win = _mgr?.GetCurrentSession();
+        return (win == null ? null : all.FirstOrDefault(a => a.SourceAppUserModelId == win.SourceAppUserModelId)) ?? cur ?? all.FirstOrDefault();
     }
 
     private static bool IsPlayingSession(GlobalSystemMediaTransportControlsSession s)
@@ -153,10 +263,28 @@ public class MediaService
                 var fresh = _mgr?.GetSessions()?.FirstOrDefault(x => x.SourceAppUserModelId == PinnedAppId);
                 if (fresh != null) _session = fresh;
             }
+            else
+            {
+                // Auto: re-check who you can hear; switch only when the answer changes
+                var all = _mgr?.GetSessions()?.Where(x => !IsHidden(x.SourceAppUserModelId, Hidden().ToList())).ToList();
+                if (all != null)
+                {
+                    var best = AutoChoice(all);
+                    if (best != null && best.SourceAppUserModelId != _session?.SourceAppUserModelId) { Pick(); return; }
+                }
+            }
             var s = _session;
             if (s == null) return;
             var props = await s.TryGetMediaPropertiesAsync();
             bool playing = IsPlayingSession(s);
+            if (playing && !_pollPlaying) _playingSince = DateTime.Now;
+            _pollPlaying = playing;
+            if (playing)
+            {
+                await Task.Run(ListenToApps);
+                PlayingElsewhere = (DateTime.Now - _playingSince).TotalSeconds > 6 && !Heard(s, 6) && !MutedLately(s);
+            }
+            else PlayingElsewhere = false;
             if (props?.Title != Title || props?.Artist != Artist || playing != IsPlaying) await RefreshAsync();
         }
         catch { }

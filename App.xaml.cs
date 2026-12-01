@@ -16,7 +16,22 @@ public partial class App : Application
             try { first = _single.WaitOne(TimeSpan.FromSeconds(10)); } catch (AbandonedMutexException) { first = true; }
         }
         if (!first) { Shutdown(); return; }
+        if (Installer.Handle(e.Args, _single)) { Shutdown(); return; }
         Services.UpdateService.CleanUp();
+        try
+        {
+            var st = Store.Load<Settings>("settings.json");
+            if (e.Args.Contains("--installed"))
+            {
+                // the first start of the installed copy: shortcuts and autostart point here now
+                st.StartWithWindows = true;
+                st.ShortcutsMade = false;
+                Store.Save("settings.json", st);
+            }
+            if (Installer.RunningInstalled) Installer.Register();
+            if (st.StartWithWindows) Services.AutoStart.Set(true);   // keeps the autostart entry on the exe that runs now
+        }
+        catch (Exception ex) { Log(ex); }
 
         DispatcherUnhandledException += (_, ex) => { Log(ex.Exception); ex.Handled = true; };
         AppDomain.CurrentDomain.UnhandledException += (_, ex) => Log(ex.ExceptionObject as Exception);
