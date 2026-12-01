@@ -132,7 +132,8 @@ public class Settings
     // ---- Calendar (read from iCal links: Google, Outlook, iCloud …) ----
     public List<CalendarSource> Calendars { get; set; } = new();
     public int CalendarLead { get; set; } = 10;              // card this many minutes before; 0 = no card
-    public bool NextEventInPill { get; set; } = true;        // "Standup · 12 min" in the pill shortly before
+    public bool NextEventInPill { get; set; } = true;
+    public bool TodayOnHome { get; set; } = true;            // the rest of today's plans as a strip on Home        // "Standup · 12 min" in the pill shortly before
     public bool TabCalendar { get; set; } = true;
 
     // ---- Devices ----

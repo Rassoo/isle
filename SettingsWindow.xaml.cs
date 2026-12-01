@@ -588,6 +588,7 @@ public partial class SettingsWindow : Window
             new[] { ("Icon %", "icon"), ("Battery %", "battery"), ("Icon + battery", "both"), ("Icon", "only") },
             () => S.BatteryPillStyle, v => S.BatteryPillStyle = v);
         Toggle("Next meeting in the pill", "Its name and the minutes left, 15 minutes before it starts", () => S.NextEventInPill, v => S.NextEventInPill = v);
+        Toggle("Today's plans on Home", "A thin strip under the apps with the next plans of the day", () => S.TodayOnHome, v => S.TodayOnHome = v);
 
         Group("While music plays");
         Seg("Pill while music plays", "Song: cover, song, artist, weather, time and a thin progress line. Lyrics: the line being sung. Normal: time and weather.",
@@ -1582,6 +1583,7 @@ public partial class SettingsWindow : Window
             new[] { ("Off", "0"), ("5 min", "5"), ("10 min", "10"), ("15 min", "15") },
             () => S.CalendarLead.ToString(), v => S.CalendarLead = int.Parse(v));
         Toggle("Next meeting in the pill", "Its name and the minutes left, 15 minutes before it starts", () => S.NextEventInPill, v => S.NextEventInPill = v);
+        Toggle("Today's plans on Home", "A thin strip under the apps with the next plans of the day", () => S.TodayOnHome, v => S.TodayOnHome = v);
     }
 
     private static void OpenUrl(string url)

@@ -54,6 +54,7 @@ public partial class IslandWindow
         _ = ScanDevicesAsync();
         Dispatcher.InvokeAsync(async () => { await Task.Delay(TimeSpan.FromSeconds(25)); await CheckUpdatesAsync(false); });
         StartPassThrough();
+        DataObject.AddPastingHandler(CalQuick, CalQuick_Pasting);
         // a device plugged in or out (a charging cable too): read batteries again in a moment instead of waiting
         try
         {
@@ -80,6 +81,7 @@ public partial class IslandWindow
             RunArrange(onlyNew: true);
         FocusTick();
         if (TabCalendar.IsChecked == true && _expanded && secs % 30 == 0) RenderCalendar();
+        else if (secs % 30 == 0) RenderTodayStrip();
     }
 
     // =====================================================================
@@ -96,7 +98,8 @@ public partial class IslandWindow
         foreach (var e in _calendar.Events)
         {
             int lead = e.Reminder ?? _settings.CalendarLead;
-            if (lead < 0 || (lead == 0 && e.Reminder == null)) continue;
+            // reminders off: a meeting with a link still gets its "Join" card when it starts
+            if (lead < 0 || (lead == 0 && e.Reminder == null)) { if (e.Link == null) continue; lead = 1; }
             if (e.AllDay || e.Start < now.AddMinutes(-2) || e.Start > now.AddMinutes(lead)) continue;
             bool starting = e.Start <= now.AddSeconds(30);
             var key = e.Key + (starting ? "|now" : "|soon");
@@ -259,6 +262,181 @@ public partial class IslandWindow
         CalConnectBtn.Visibility = _settings.Calendars.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         CalScroll.Visibility = _calendar.Events.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         if (CalViewMode != "month") RenderTimeline();
+        RenderTodayStrip();
+    }
+
+    // ---------- Home: the rest of today ----------
+
+    private string _todaySig;
+
+    /// <summary>The next plans of today as small chips under the apps on Home (a meeting about to start gets "Join").</summary>
+    private void RenderTodayStrip()
+    {
+        try { RenderTodayStripCore(); }
+        catch (Exception ex) { DebugLog("today strip: " + ex.Message); }
+    }
+
+    private void RenderTodayStripCore()
+    {
+        if (TodayStrip == null) return;
+        var now = DateTime.Now;
+        var left = !_settings.TodayOnHome ? new List<CalEvent>()
+                 : _calendar.On(DateTime.Today).Where(x => x.AllDay || x.End > now)
+                            .OrderBy(x => !x.AllDay).ThenBy(x => x.Start).ToList();
+        var sig = string.Join("|", left.Select(x => x.Key + (x.Start <= now.AddMinutes(10) ? "!" : ""))) + now.ToString("HHmm")[..3];
+        if (sig == _todaySig) return;
+        _todaySig = sig;
+        TodayPlans.Children.Clear();
+        Brush dim = (Brush)FindResource("FgDim");
+        foreach (var ev in left.Take(3))
+        {
+            bool soon = !ev.AllDay && ev.Start <= now.AddMinutes(10);
+            var chip = new Border { CornerRadius = new CornerRadius(9), Padding = new Thickness(8, 2, ev.Link != null && soon ? 3 : 8, 2), Margin = new Thickness(0, 0, 5, 0),
+                                    Background = soon ? new SolidColorBrush(Color.FromArgb(0x33, ev.Color.R, ev.Color.G, ev.Color.B)) : (Brush)FindResource("Ink14"),
+                                    Cursor = Cursors.Hand, ToolTip = $"{ev.Title}\n{TimeRange(ev)}" + (string.IsNullOrEmpty(ev.Location) ? "" : "\n" + ev.Location) };
+            var sp = new StackPanel { Orientation = Orientation.Horizontal };
+            sp.Children.Add(new Ellipse { Width = 6, Height = 6, Fill = new SolidColorBrush(ev.Color), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
+            string when = ev.AllDay ? L("All day")
+                        : ev.Start <= now ? L("now")
+                        : ev.Start.ToString(Use12h ? "h:mm tt" : "HH:mm");
+            sp.Children.Add(new TextBlock { Text = when, FontSize = 11, Foreground = dim, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 5, 0) });
+            sp.Children.Add(new TextBlock { Text = ev.Title, FontSize = 11.5, FontWeight = FontWeights.SemiBold, MaxWidth = 150, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center });
+            if (ev.Link != null && soon)
+            {
+                var join = new Button { Style = (Style)FindResource("IsleButton"), Background = (Brush)FindResource("Ink"), Padding = new Thickness(8, 1, 8, 1), Margin = new Thickness(6, 0, 0, 0),
+                                        Content = new TextBlock { Text = L("Join"), FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = (Brush)FindResource("InkInv") } };
+                var link = ev.Link;
+                join.Click += (_, _) => OpenUrl(link);
+                sp.Children.Add(join);
+            }
+            chip.Child = sp;
+            var e0 = ev;
+            chip.MouseLeftButtonUp += (_, a) =>
+            {
+                if (a.OriginalSource is DependencyObject d && FindParent<Button>(d) != null) return;
+                OpenCalendarAt(e0);
+            };
+            TodayPlans.Children.Add(chip);
+        }
+        TodayStripMore.Text = left.Count > 3 ? "+" + (left.Count - 3) : "";
+        var vis = left.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (TodayStrip.Visibility != vis)
+        {
+            TodayStrip.Visibility = vis;
+            if (TabHome.IsChecked == true)
+            {
+                Expanded.Height = TabHeight() - 24;
+                if (_expanded) AnimateSize(ExpandedW, TabHeight(), 250);
+            }
+        }
+    }
+
+    private static T FindParent<T>(DependencyObject d) where T : DependencyObject
+    {
+        while (d != null && d is not T) d = d is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d);
+        return d as T;
+    }
+
+    private void OpenCalendarAt(CalEvent ev)
+    {
+        _calDay = ev.Start.Date;
+        TabCalendar.IsChecked = true;
+        if (ev.Editable && _calendar.FindLocal(ev.LocalId) is { } le) OpenEditor(le, false, ev.Start);
+    }
+
+    private void TodayStrip_Open(object sender, MouseButtonEventArgs e)
+    {
+        _calDay = DateTime.Today;
+        TabCalendar.IsChecked = true;
+    }
+
+    // ---------- plans out of text: dropped, pasted, or from the Shelf ----------
+
+    /// <summary>Text or a file dropped on the calendar (or pasted as a long text): a plan with the day and time found in it.</summary>
+    private void PlanFromDrop(IDataObject data)
+    {
+        try
+        {
+            if (data.GetDataPresent(DataFormats.FileDrop) && data.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
+            {
+                var f = files[0];
+                var ext = System.IO.Path.GetExtension(f).ToLowerInvariant();
+                if (ext == ".ics")
+                {
+                    var list = CalendarService.Parse(File.ReadAllText(f), "", Colors.Orange, DateTime.Today.AddYears(-1), DateTime.Today.AddYears(2));
+                    int n = 0;
+                    foreach (var x in list.Take(100))
+                    {
+                        if (_calendar.Local.Any(l => l.Title == x.Title && l.Start == x.Start)) continue;
+                        _calendar.Local.Add(new LocalEvent { Title = x.Title, Start = x.Start, End = x.End, AllDay = x.AllDay, Location = x.Location ?? "",
+                                                              Notes = x.Notes ?? "", Color = "#0A84FF" });
+                        n++;
+                    }
+                    _calendar.SaveLocal();
+                    if (list.Count > 0) _calDay = list.Min(x => x.Start).Date;
+                    RenderCalendar();
+                    Alert("calendar", string.Format(L("{0} plans added"), n), System.IO.Path.GetFileName(f), 3);
+                    return;
+                }
+                if (ext is ".txt" or ".md" or ".eml" or ".url" && new FileInfo(f).Length < 200_000)
+                {
+                    var t = File.ReadAllText(f);
+                    if (ext == ".eml")
+                    {
+                        // an email: its subject is the title, the body is searched for the time
+                        var subj = System.Text.RegularExpressions.Regex.Match(t, @"^Subject:\s*(.+)$", System.Text.RegularExpressions.RegexOptions.Multiline);
+                        int body = t.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+                        t = (subj.Success ? subj.Groups[1].Value.Trim() : System.IO.Path.GetFileNameWithoutExtension(f)) + "\n" + (body > 0 ? t[(body + 4)..] : "");
+                    }
+                    PlanFromText(t);
+                    return;
+                }
+                PlanFromText(System.IO.Path.GetFileNameWithoutExtension(f) + "\n" + f);
+                return;
+            }
+            if (data.GetDataPresent(DataFormats.UnicodeText) && data.GetData(DataFormats.UnicodeText) is string s) PlanFromText(s);
+        }
+        catch (Exception ex) { DebugLog("calendar drop: " + ex.Message); }
+    }
+
+    private void PlanFromText(string text)
+    {
+        var ev = CalendarService.FromText(text, _calDay);
+        if (ev == null) return;
+        ev.Color = "#FF9F0A";
+        _calDay = ev.Start.Date;
+        TabCalendar.IsChecked = true;
+        RenderCalendar();
+        OpenEditor(ev, true);           // shown to check: Enter saves
+    }
+
+    private void CalPage_DragOver(object sender, DragEventArgs e)
+    {
+        e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) || e.Data.GetDataPresent(DataFormats.UnicodeText) ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private void CalPage_Drop(object sender, DragEventArgs e)
+    {
+        e.Handled = true;
+        PlanFromDrop(e.Data);
+    }
+
+    /// <summary>Dragging something over the Calendar tab button opens the calendar, so it can be dropped there.</summary>
+    private void TabCalendar_DragEnter(object sender, DragEventArgs e)
+    {
+        if (TabCalendar.IsChecked != true) TabCalendar.IsChecked = true;
+        e.Effects = DragDropEffects.Copy;
+        e.Handled = true;
+    }
+
+    /// <summary>A long or multi-line text pasted into the quick box becomes a plan with the details read out of it.</summary>
+    private void CalQuick_Pasting(object sender, DataObjectPastingEventArgs e)
+    {
+        if (e.DataObject.GetData(DataFormats.UnicodeText) is not string t) return;
+        if (!t.Contains('\n') && t.Length < 90) return;
+        e.CancelCommand();
+        PlanFromText(t);
     }
 
     // ---------- week / day: hours down the side, plans as blocks ----------
@@ -388,11 +566,12 @@ public partial class IslandWindow
                     double top = (s0 - day).TotalMinutes / 60 * HourH;
                     double hgt = Math.Max(18, (e0 - s0).TotalMinutes / 60 * HourH - 2);
                     string time = s0.ToString(Use12h ? "h:mm tt" : "HH:mm", culture);
-                    var block = Block(ev, ev.Title, hgt, compact: hgt < 34, time: time);
+                    var block = Block(ev, ev.Title, hgt, compact: hgt < 34, time: time, drag: ev.Editable);
                     block.Width = w / laneCount - 2;
                     Canvas.SetLeft(block, 2 + lane * (w / laneCount));
                     Canvas.SetTop(block, top + 1);
                     col.Children.Add(block);
+                    if (ev.Editable) Draggable((Border)block, ev, col, n);
                 }
             }
             Layout();
@@ -416,8 +595,80 @@ public partial class IslandWindow
         }
     }
 
+    /// <summary>
+    /// A plan in the week / day view can be moved by dragging it (15-minute steps, to another day in the week view)
+    /// and made longer or shorter by its bottom edge. A click without moving opens it.
+    /// </summary>
+    private void Draggable(Border block, CalEvent ev, Canvas col, int days)
+    {
+        const double Step = HourH / 4;        // 15 minutes
+        bool down = false, moved = false, resize = false;
+        Point from = default;
+        double top0 = 0, h0 = 0;
+        int dayShift = 0;
+        var shift = new TranslateTransform();
+        block.RenderTransform = shift;
+        block.MouseMove += (_, e) =>
+        {
+            if (!down)
+            {
+                block.Cursor = e.GetPosition(block).Y > block.ActualHeight - 6 ? Cursors.SizeNS : Cursors.Hand;
+                return;
+            }
+            var p = e.GetPosition(CalTimeGrid);
+            double dy = p.Y - from.Y, dx = p.X - from.X;
+            if (!moved && Math.Abs(dy) < 4 && Math.Abs(dx) < 4) return;
+            moved = true;
+            if (resize) block.Height = Math.Max(Step - 2, Math.Round((h0 + 2 + dy) / Step) * Step - 2);
+            else
+            {
+                double top = Math.Clamp(top0 + Math.Round(dy / Step) * Step, 0, HourH * 24 - Step);
+                Canvas.SetTop(block, top);
+                double cw = Math.Max(1, col.ActualWidth);
+                dayShift = days > 1 ? (int)Math.Round(dx / cw) : 0;
+                shift.X = dayShift * cw;
+                block.ToolTip = null;
+                block.Child.SetValue(ToolTipService.ToolTipProperty, null);
+            }
+        };
+        block.MouseLeftButtonDown += (_, e) =>
+        {
+            e.Handled = true;
+            down = true; moved = false; dayShift = 0;
+            resize = e.GetPosition(block).Y > block.ActualHeight - 6;
+            from = e.GetPosition(CalTimeGrid);
+            top0 = Canvas.GetTop(block); h0 = block.ActualHeight;
+            Panel.SetZIndex(col, 50); Panel.SetZIndex(block, 50);
+            block.CaptureMouse();
+        };
+        block.LostMouseCapture += (_, _) => down = false;
+        block.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            if (!down) return;
+            down = false;
+            block.ReleaseMouseCapture();
+            Panel.SetZIndex(col, 0);
+            if (_calendar.FindLocal(ev.LocalId) is not { } le) return;
+            if (!moved) { OpenEditor(le, false, ev.Start); return; }
+            if (resize)
+            {
+                var mins = Math.Max(15, Math.Round((block.Height + 2) / HourH * 4) * 15);
+                le.End = le.Start.AddMinutes(mins);       // same start, new length
+            }
+            else
+            {
+                var delta = TimeSpan.FromMinutes(Math.Round((Canvas.GetTop(block) - top0) / Step) * 15) + TimeSpan.FromDays(dayShift);
+                le.Start += delta; le.End += delta;     // a repeating plan moves as a whole
+            }
+            _calendar.SaveLocal();
+            _calDay = days > 1 ? _calDay : le.Start.Date;
+            RenderCalendar();
+        };
+    }
+
     /// <summary>A plan as a coloured block: tinted fill, a bar on the left, title and time.</summary>
-    private FrameworkElement Block(CalEvent ev, string title, double height, bool compact, string time = null)
+    private FrameworkElement Block(CalEvent ev, string title, double height, bool compact, string time = null, bool drag = false)
     {
         var c = ev.Color;
         var b = new Border
@@ -434,12 +685,13 @@ public partial class IslandWindow
         if (!compact && time != null)
             sp.Children.Add(new TextBlock { Text = TimeRange(ev), FontSize = 10, Foreground = (Brush)FindResource("FgDim"), TextTrimming = TextTrimming.CharacterEllipsis });
         b.Child = sp;
-        b.MouseLeftButtonDown += (_, e) =>
-        {
-            e.Handled = true;
-            if (ev.Editable && _calendar.FindLocal(ev.LocalId) is { } le) OpenEditor(le, false, ev.Start);
-            else if (ev.Link != null && e.ClickCount == 2) OpenUrl(ev.Link);
-        };
+        if (!drag)
+            b.MouseLeftButtonDown += (_, e) =>
+            {
+                e.Handled = true;
+                if (ev.Editable && _calendar.FindLocal(ev.LocalId) is { } le) OpenEditor(le, false, ev.Start);
+                else if (ev.Link != null && e.ClickCount == 2) OpenUrl(ev.Link);
+            };
         return b;
     }
 

@@ -799,7 +799,7 @@ public partial class IslandWindow : Window
         if (TabWeather?.IsChecked == true) return 420;
         if (TabControl?.IsChecked == true) return 350 + (DevicesRow?.Visibility == Visibility.Visible ? 96 : 0);
         if (TabCalendar?.IsChecked == true) return 470;
-        return ExpandedH;
+        return ExpandedH + (TodayStrip?.Visibility == Visibility.Visible ? 42 : 0);
     }
 
     private void SelectTab(string name)
@@ -1652,25 +1652,37 @@ public partial class IslandWindow : Window
     private readonly Dictionary<int, (byte[] For, Brush B)> _soft = new();
 
     /// <summary>A "blurred" cover: decoded at a few pixels wide and stretched smoothly — the look of a blur without its cost.</summary>
-    private Brush SoftArt(byte[] bytes, int px)
+    private Brush SoftArt(byte[] bytes, int radius)
     {
         if (bytes == null) return null;
-        if (_soft.TryGetValue(px, out var c) && ReferenceEquals(c.For, bytes)) return c.B;
+        if (_soft.TryGetValue(radius, out var c) && ReferenceEquals(c.For, bytes)) return c.B;
         Brush b = null;
         try
         {
+            // decode small, blur ONCE into a still picture (a live blur was redrawn on every frame of the opening),
+            // then that picture is simply stretched — smooth, unlike the blocky stretched mini-cover before
             var bi = new BitmapImage();
             using (var ms = new MemoryStream(bytes))
             {
-                bi.BeginInit(); bi.CacheOption = BitmapCacheOption.OnLoad; bi.DecodePixelWidth = px; bi.StreamSource = ms; bi.EndInit();
+                bi.BeginInit(); bi.CacheOption = BitmapCacheOption.OnLoad; bi.DecodePixelWidth = 96; bi.StreamSource = ms; bi.EndInit();
             }
             bi.Freeze();
-            var ib = new ImageBrush(bi) { Stretch = Stretch.UniformToFill };
+            const int S = 96;
+            var img = new Image { Source = bi, Stretch = Stretch.UniformToFill, Width = S + radius * 4, Height = S + radius * 4,
+                                  Effect = new System.Windows.Media.Effects.BlurEffect { Radius = radius, KernelType = System.Windows.Media.Effects.KernelType.Gaussian } };
+            var host = new Canvas { Width = S, Height = S, ClipToBounds = true };
+            Canvas.SetLeft(img, -radius * 2); Canvas.SetTop(img, -radius * 2);      // edges outside: no see-through rim
+            host.Children.Add(img);
+            host.Measure(new Size(S, S)); host.Arrange(new Rect(0, 0, S, S)); host.UpdateLayout();
+            var rtb = new RenderTargetBitmap(S, S, 96, 96, PixelFormats.Pbgra32);
+            rtb.Render(host);
+            rtb.Freeze();
+            var ib = new ImageBrush(rtb) { Stretch = Stretch.UniformToFill };
             ib.Freeze();
             b = ib;
         }
         catch { }
-        _soft[px] = (bytes, b);
+        _soft[radius] = (bytes, b);
         return b;
     }
 
@@ -1755,8 +1767,8 @@ public partial class IslandWindow : Window
         ArtBox.Background = brush ?? (Brush)empty;
         ArtBoxC.Background = brush ?? (Brush)empty;
         ArtPlaceholder.Visibility = ArtPlaceholderC.Visibility = brush == null ? Visibility.Visible : Visibility.Collapsed;
-        MusicGlow.Fill = SoftArt(_media.Art, 8);
-        MirrorLeft.Fill = MirrorRight.Fill = SoftArt(_media.Art, 14);
+        MusicGlow.Fill = SoftArt(_media.Art, 14);
+        MirrorLeft.Fill = MirrorRight.Fill = SoftArt(_media.Art, 16);
         ApplyPlayerStyle(brush != null);
         ProgressFill.Background = ProgressFillC.Background = new SolidColorBrush(brush == null ? Colors.White : _accent);
         UpdateProgress();

@@ -895,5 +895,9 @@ public static partial class Loc
         ["Google, Outlook, iCloud or any calendar link"] = ("Google, Outlook, iCloud или любая ссылка на календарь", "Google, Outlook, iCloud або будь-яке посилання на календар", "Google, Outlook, iCloud ou tout lien d’agenda"),
         ["Notes (Shift+Enter for a new line)"] = ("Заметки (Shift+Enter — новая строка)", "Нотатки (Shift+Enter — новий рядок)", "Notes (Maj+Entrée pour une nouvelle ligne)"),
         ["Enter saves · Esc closes"] = ("Enter — сохранить · Esc — закрыть", "Enter — зберегти · Esc — закрити", "Entrée enregistre · Échap ferme"),
+        ["Today's plans on Home"] = ("Планы на сегодня на главной", "Плани на сьогодні на головній", "Les projets du jour sur l’accueil"),
+        ["A thin strip under the apps with the next plans of the day"] = ("Тонкая полоска под приложениями со следующими планами дня", "Тонка смужка під застосунками з наступними планами дня", "Une fine bande sous les apps avec les prochains projets du jour"),
+        ["{0} plans added"] = ("Добавлено планов: {0}", "Додано планів: {0}", "{0} projets ajoutés"),
+        ["Drop a text, an email or an .ics file here to make a plan"] = ("Перетащите сюда текст, письмо или файл .ics, чтобы создать план", "Перетягніть сюди текст, лист або файл .ics, щоб створити план", "Déposez un texte, un e-mail ou un fichier .ics pour créer un projet"),
     };
 }

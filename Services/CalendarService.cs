@@ -156,11 +156,65 @@ public sealed class CalendarService
     };
 
     /// <summary>Turns "Dentist fri 14:30", "Gym tomorrow 18-19:30", "Call mum 12.12 9am" into a plan.</summary>
+    // month names (first letters) in the four languages: "5 December", "Dec 5", "5 грудня", "le 5 déc"
+    private static readonly (string P, int M)[] Months =
+    {
+        ("jan",1),("feb",2),("mar",3),("apr",4),("may",5),("jun",6),("jul",7),("aug",8),("sep",9),("oct",10),("nov",11),("dec",12),
+        ("янв",1),("фев",2),("мар",3),("апр",4),("мая",5),("май",5),("июн",6),("июл",7),("авг",8),("сен",9),("окт",10),("ноя",11),("дек",12),
+        ("січ",1),("лют",2),("бер",3),("кві",4),("тра",5),("чер",6),("лип",7),("сер",8),("вер",9),("жов",10),("лис",11),("гру",12),
+        ("janv",1),("fév",2),("fev",2),("avr",4),("mai",5),("juin",6),("juil",7),("aoû",8),("aou",8),("déc",12),
+    };
+
+    private static int MonthOf(string w)
+    {
+        w = w.ToLowerInvariant().Trim(',', '.', ';');
+        if (w.Length < 3 || w.Any(char.IsDigit)) return 0;
+        foreach (var (p, m) in Months.OrderByDescending(x => x.P.Length))
+            if (w.StartsWith(p)) return m;
+        return 0;
+    }
+
+    /// <summary>
+    /// A plan out of any text — a pasted message, an email, a note dropped on the calendar: the first line is the
+    /// title, the day and time are found anywhere in it, a meeting link or an address goes to the place.
+    /// </summary>
+    public static LocalEvent FromText(string text, DateTime day)
+    {
+        text = text.Replace("\r", "").Trim();
+        var lines = text.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
+        if (lines.Count == 0) return null;
+        var whole = ParseQuick(string.Join(" ", lines), day);              // day / time from anywhere
+        var first = ParseQuick(lines[0], day);                              // title = first line without the time words
+        var ev = whole;
+        ev.Title = first.Title.Length > 70 ? first.Title[..67].TrimEnd() + "…" : first.Title;
+        var link = MeetRx.Match(text);
+        if (link.Success) ev.Location = link.Value;
+        if (lines.Count > 1) ev.Notes = string.Join("\n", lines.Skip(1)).Trim();
+        if (ev.Notes.Length > 600) ev.Notes = ev.Notes[..600] + "…";
+        return ev;
+    }
+
     public static LocalEvent ParseQuick(string text, DateTime day)
     {
-        var words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
+        var words = text.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries).ToList();
         var title = new List<string>();
         DateTime date = day.Date;
+        // "5 December" / "December 5": the pair becomes the date
+        for (int i = 0; i < words.Count; i++)
+        {
+            int mo = MonthOf(words[i]);
+            if (mo == 0) continue;
+            int at = -1, d = 0;
+            if (i > 0 && int.TryParse(words[i - 1].Trim(',', '.'), out d) && d is >= 1 and <= 31) at = i - 1;
+            else if (i + 1 < words.Count && int.TryParse(words[i + 1].Trim(',', '.', 't', 'h', 's', 'n', 'd', 'r'), out d) && d is >= 1 and <= 31) at = i + 1;
+            if (at < 0) continue;
+            int y = DateTime.Today.Year;
+            if (d > DateTime.DaysInMonth(y, mo)) continue;
+            date = new DateTime(y, mo, d);
+            if (date < DateTime.Today.AddDays(-1)) date = date.AddYears(1);
+            words.RemoveAt(Math.Max(at, i)); words.RemoveAt(Math.Min(at, i));
+            break;
+        }
         TimeSpan? t1 = null, t2 = null;
         var timeRx = new Regex(@"^(\d{1,2})(?:[:.h](\d{2}))?\s*(am|pm)?$", RegexOptions.IgnoreCase);
         bool TryTime(string w, out TimeSpan t)
@@ -181,7 +235,7 @@ public sealed class CalendarService
             var w = raw.ToLowerInvariant().Trim(',', ';');
             if (w is "today" or "сегодня" or "сьогодні" or "aujourd'hui") { date = DateTime.Today; continue; }
             if (w is "tomorrow" or "завтра" or "demain") { date = DateTime.Today.AddDays(1); continue; }
-            if (w is "at" or "в" or "о" or "à" or "on") continue;
+            if (w is "at" or "в" or "о" or "à" or "on" or "le" or "об") continue;
             var wd = WeekWords.FirstOrDefault(x => x.Words.Contains(w));
             if (wd.Words != null)
             {
