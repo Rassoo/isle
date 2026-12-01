@@ -6,6 +6,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
@@ -132,6 +133,7 @@ public partial class IslandWindow
         if (tab == TabCalendar) RenderCalendar();
         if (tab == TabText) UpdateTextStats();
         if (tab != TabControl && BtPanel != null) BtPanel.Visibility = Visibility.Collapsed;
+        DisarmPower();
     }
 
     /// <summary>Every second.</summary>
@@ -1134,25 +1136,62 @@ public partial class IslandWindow
         _brightDebounce.Start();
     }
 
+    private Button _powerArmedBtn;
+    private object _powerArmedContent;
+    private DispatcherTimer _powerTimer;
+
+    /// <summary>
+    /// The button itself asks: the first click turns it into a coloured "Shut down?" ✓, the second click does it.
+    /// It goes back to normal after 4 seconds or when another button is clicked.
+    /// </summary>
     private void Power_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: string what }) return;
-        if (what == "lock") { Collapse(); SystemControl.Lock(); return; }
-
-        if (_powerArmed != what || DateTime.Now - _powerArmedAt > TimeSpan.FromSeconds(4))
+        if (sender is not Button { Tag: string what } btn) return;
+        if (ReferenceEquals(_powerArmedBtn, btn))
         {
-            _powerArmed = what;
-            _powerArmedAt = DateTime.Now;
-            Flash("⚠", what switch { "sleep" => "Click Sleep again to confirm", "restart" => "Click Restart again to confirm", _ => "Click Shut down again to confirm" }, 4);
+            DisarmPower();
+            Collapse();
+            switch (what)
+            {
+                case "lock": SystemControl.Lock(); break;
+                case "sleep": SystemControl.Sleep(); break;
+                case "restart": SystemControl.Restart(); break;
+                case "shutdown": SystemControl.Shutdown(); break;
+            }
             return;
         }
-        _powerArmed = null;
-        Collapse();
-        switch (what)
+        DisarmPower();
+        var (label, color) = what switch
         {
-            case "sleep": SystemControl.Sleep(); break;
-            case "restart": SystemControl.Restart(); break;
-            case "shutdown": SystemControl.Shutdown(); break;
-        }
+            "lock" => ("Lock?", Color.FromRgb(0x0A, 0x84, 0xFF)),
+            "sleep" => ("Sleep?", Color.FromRgb(0x5E, 0x5C, 0xE6)),
+            "restart" => ("Restart?", Color.FromRgb(0xFF, 0x9F, 0x0A)),
+            _ => ("Shut down?", Color.FromRgb(0xFF, 0x45, 0x3A)),
+        };
+        _powerArmedBtn = btn;
+        _powerArmedContent = btn.Content;
+        var sp = new StackPanel();
+        sp.Children.Add(new TextBlock { Text = "\uE73E", FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 14, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center });
+        sp.Children.Add(new TextBlock { Text = L(label), FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, Margin = new Thickness(0, 6, 0, 0), HorizontalAlignment = HorizontalAlignment.Center });
+        btn.Content = sp;
+        btn.Background = new SolidColorBrush(color);
+        btn.ToolTip = L("Click again to confirm");
+        _powerTimer ??= new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
+        _powerTimer.Tick -= PowerTimeout;
+        _powerTimer.Tick += PowerTimeout;
+        _powerTimer.Stop();
+        _powerTimer.Start();
+    }
+
+    private void PowerTimeout(object sender, EventArgs e) => DisarmPower();
+
+    private void DisarmPower()
+    {
+        _powerTimer?.Stop();
+        if (_powerArmedBtn == null) return;
+        _powerArmedBtn.Content = _powerArmedContent;
+        _powerArmedBtn.ClearValue(Control.BackgroundProperty);
+        _powerArmedBtn.ToolTip = null;
+        _powerArmedBtn = null;
     }
 }

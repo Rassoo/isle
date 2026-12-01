@@ -30,7 +30,8 @@ public class LyricsService
         var key = (artist + "|" + title).ToLowerInvariant();
         if (_cache.TryGetValue(key, out var hit)) return hit;
 
-        var file = Path.Combine(_dir, Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(System.Text.Encoding.UTF8.GetBytes(key)))[..16] + ".json");
+        // "v2": older copies could hold another song's lyrics (the loose search took the first hit)
+        var file = Path.Combine(_dir, "v2-" + Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(System.Text.Encoding.UTF8.GetBytes(key)))[..16] + ".json");
         try
         {
             if (File.Exists(file))
@@ -50,14 +51,28 @@ public class LyricsService
             if (duration > TimeSpan.Zero) q += "&duration=" + (int)Math.Round(duration.TotalSeconds);
             var r = await Http.GetAsync("https://lrclib.net/api/get?" + q);
             if (r.IsSuccessStatusCode) json = await r.Content.ReadAsStringAsync();
-            else
+            // an exact hit in another alphabet than the title is almost always a different song with the same name
+            if (json != null && !SameScript(LyricsText(json), title + " " + artist)) json = null;
+            if (json == null)
             {
-                // looser search: title + artist only, best match first
+                // looser search — but only accept a result that is really this song:
+                // same artist, same title, about the same length; otherwise show nothing rather than the wrong words
                 var s = await Http.GetStringAsync($"https://lrclib.net/api/search?track_name={Uri.EscapeDataString(title)}&artist_name={Uri.EscapeDataString(artist)}");
                 using var doc = JsonDocument.Parse(s);
+                JsonElement? best = null;
+                int bestScore = int.MinValue;
                 foreach (var el in doc.RootElement.EnumerateArray())
-                    if (el.TryGetProperty("syncedLyrics", out var sl) && sl.ValueKind == JsonValueKind.String) { json = el.GetRawText(); break; }
-                if (json == null && doc.RootElement.GetArrayLength() > 0) json = doc.RootElement[0].GetRawText();
+                {
+                    string Str(string n) => el.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : "";
+                    if (!SameName(Str("artistName"), artist) || !SameName(Str("trackName"), title)) continue;
+                    double dur = el.TryGetProperty("duration", out var d) && d.ValueKind == JsonValueKind.Number ? d.GetDouble() : 0;
+                    if (duration > TimeSpan.Zero && dur > 0 && Math.Abs(dur - duration.TotalSeconds) > 4) continue;
+                    bool synced = el.TryGetProperty("syncedLyrics", out var sl) && sl.ValueKind == JsonValueKind.String;
+                    var text = synced ? sl.GetString() : Str("plainLyrics");
+                    int score = (synced ? 10 : 0) + (SameScript(text, title + " " + artist) ? 5 : 0) - (int)Math.Abs(dur - duration.TotalSeconds);
+                    if (score > bestScore) { bestScore = score; best = el; }
+                }
+                if (best != null) json = best.Value.GetRawText();
             }
         }
         catch { return null; }   // offline: try again next time
@@ -94,6 +109,38 @@ public class LyricsService
         }
         catch { }
         return null;
+    }
+
+    private static string LyricsText(string json)
+    {
+        try
+        {
+            using var d = JsonDocument.Parse(json);
+            foreach (var n in new[] { "syncedLyrics", "plainLyrics" })
+                if (d.RootElement.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String) return v.GetString();
+        }
+        catch { }
+        return "";
+    }
+
+    private static string Norm(string s) => new string((s ?? "").ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());
+
+    /// <summary>"The Weeknd" ≈ "the weeknd", "Artist feat. X" ≈ "Artist".</summary>
+    private static bool SameName(string a, string b)
+    {
+        string x = Norm(a), y = Norm(b);
+        if (x.Length == 0 || y.Length == 0) return x == y;
+        return x == y || (Math.Min(x.Length, y.Length) >= 3 && (x.Contains(y) || y.Contains(x)));
+    }
+
+    /// <summary>Lyrics written in the same alphabet as the title (Latin, Cyrillic, …).</summary>
+    private static bool SameScript(string lyrics, string title)
+    {
+        static int Kind(char c) => c < 0x250 ? 0 : c is >= '\u0400' and <= '\u04FF' ? 1 : 2;
+        var t = title.Where(char.IsLetter).Select(Kind).GroupBy(k => k).OrderByDescending(g => g.Count()).FirstOrDefault()?.Key ?? 0;
+        var letters = (lyrics ?? "").Where(char.IsLetter).Take(400).ToList();
+        if (letters.Count == 0) return true;
+        return letters.Count(c => Kind(c) == t) > letters.Count / 2;
     }
 
     /// <summary>"Song (Official Video) [4K]" → "Song"; "Artist - Song" (YouTube) → "Song".</summary>

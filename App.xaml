@@ -324,15 +324,18 @@
             </Setter>
         </Style>
         <Style x:Key="PowerBtn" TargetType="Button" BasedOn="{StaticResource CtlTile}">
+            <Setter Property="Background" Value="{DynamicResource Card}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="B" Background="{DynamicResource Card}" CornerRadius="16" Padding="8,11">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
+                        <Grid>
+                            <Border x:Name="B" Background="{TemplateBinding Background}" CornerRadius="16"/>
+                            <Border x:Name="H" Background="{DynamicResource Ink14}" CornerRadius="16" Visibility="Collapsed"/>
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Margin="8,11"/>
+                        </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="B" Property="Background" Value="{DynamicResource CardHover}"/>
+                                <Setter TargetName="H" Property="Visibility" Value="Visible"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>

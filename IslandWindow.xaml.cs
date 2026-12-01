@@ -638,6 +638,7 @@ public partial class IslandWindow : Window
     {
         if (!_expanded) return;
         _expanded = false;
+        DisarmPower();
         PlayersPanel.Visibility = Visibility.Collapsed;
         OutputPanel.Visibility = Visibility.Collapsed;
         MixerPanel.Visibility = Visibility.Collapsed;
@@ -1650,34 +1651,64 @@ public partial class IslandWindow : Window
     }
 
     /// <summary>Lyrics column on Home: two lines before, the current one bright, two after.</summary>
+    private object _lyricsBuilt;
+
+    /// <summary>
+    /// Lyrics like Apple Music: every line is laid out once, the line being sung is bright and sits a third of the way down,
+    /// the list glides up as the song goes on, and the edges fade out instead of cutting words in half.
+    /// </summary>
     private void ShowLyrics()
     {
         bool on = _settings.Lyrics && _lyrics?.Count > 0 && _settings.HomePlayer != "Mirror";
         LyricsPanel.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
         LyricsColumn.Width = on ? new GridLength(0.85, GridUnitType.Star) : new GridLength(0);
         if (!on) return;
+
         bool synced = _lyrics[0].At >= TimeSpan.Zero;
-        int cur = synced ? LyricsService.IndexAt(_lyrics, _media.Position) : 0;
-        if (cur == _lyricIndex && LyricsLines.Children.Count > 0) return;
-        _lyricIndex = cur;
-        LyricsLines.Children.Clear();
-        int from = synced ? Math.Max(0, cur - 1) : 0;
-        for (int i = from; i < Math.Min(_lyrics.Count, from + 5); i++)
+        if (!ReferenceEquals(_lyricsBuilt, _lyrics))
         {
-            bool now = synced && i == cur;
-            LyricsLines.Children.Add(new TextBlock
-            {
-                Text = _lyrics[i].Text.Length == 0 ? "♪" : _lyrics[i].Text,
-                FontSize = now ? 12.5 : 11.5,
-                FontWeight = now ? FontWeights.SemiBold : FontWeights.Normal,
-                Foreground = new SolidColorBrush(now ? Colors.White : Color.FromArgb(0x73, 255, 255, 255)),
-                TextWrapping = TextWrapping.Wrap,
-                MaxHeight = 34,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                Margin = new Thickness(0, 0, 0, 3)
-            });
+            _lyricsBuilt = _lyrics;
+            _lyricIndex = -2;
+            LyricsLines.Children.Clear();
+            LyricsLines.RenderTransform = new TranslateTransform();
+            var dim = new SolidColorBrush(Color.FromArgb(0x66, 255, 255, 255));
+            dim.Freeze();
+            if (synced && _lyrics[0].At > TimeSpan.FromSeconds(2))
+                LyricsLines.Children.Add(LyricLine("♪", dim));        // intro, before the first words
+            foreach (var l in _lyrics)
+                LyricsLines.Children.Add(LyricLine(string.IsNullOrWhiteSpace(l.Text) ? "♪" : l.Text, dim));
         }
+
+        int cur = synced ? LyricsService.IndexAt(_lyrics, _media.Position) : -1;
+        if (cur == _lyricIndex) return;
+        _lyricIndex = cur;
+        if (!synced) return;
+
+        int offset = LyricsLines.Children.Count > _lyrics.Count ? 1 : 0;      // the intro "♪"
+        int row = cur < 0 ? 0 : cur + offset;
+        for (int i = 0; i < LyricsLines.Children.Count; i++)
+        {
+            var tb = (TextBlock)LyricsLines.Children[i];
+            bool now = i == row;
+            tb.Foreground = now ? Brushes.White : new SolidColorBrush(Color.FromArgb((byte)(Math.Abs(i - row) == 1 ? 0x80 : 0x4D), 255, 255, 255));
+            tb.FontWeight = now ? FontWeights.SemiBold : FontWeights.Normal;
+        }
+        // glide so the current line sits about a third of the way down
+        Dispatcher.InvokeAsync(() =>
+        {
+            if (row >= LyricsLines.Children.Count || LyricsLines.RenderTransform is not TranslateTransform tt) return;
+            var line = (FrameworkElement)LyricsLines.Children[row];
+            double y = line.TranslatePoint(new Point(0, 0), LyricsLines).Y;
+            double anchor = Math.Max(10, LyricsPanel.ActualHeight * 0.32);
+            tt.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(anchor - y, TimeSpan.FromMilliseconds(380))
+            { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+        }, DispatcherPriority.Loaded);
     }
+
+    private static TextBlock LyricLine(string text, Brush brush) => new()
+    {
+        Text = text, FontSize = 12.5, Foreground = brush, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 7), LineHeight = 16
+    };
 
     private void Play_Click(object sender, RoutedEventArgs e) => _media.PlayPause();
     private void Next_Click(object sender, RoutedEventArgs e) => _media.Next();

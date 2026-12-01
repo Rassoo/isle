@@ -327,7 +327,17 @@
                                             <!-- lyrics: the line being sung, bright; the rest dim (LRCLIB) -->
                                             <Grid Grid.Column="2" Grid.RowSpan="2" x:Name="LyricsPanel" Visibility="Collapsed" Margin="12,0,0,0" ClipToBounds="True">
                                                 <Border Width="1" HorizontalAlignment="Left" Background="#26FFFFFF" Margin="0,4"/>
-                                                <StackPanel x:Name="LyricsLines" Margin="12,2,0,14" VerticalAlignment="Center"/>
+                                                <Grid Margin="12,0,0,12" ClipToBounds="True">
+                                                    <Grid.OpacityMask>
+                                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                                            <GradientStop Color="Transparent" Offset="0"/>
+                                                            <GradientStop Color="Black" Offset="0.16"/>
+                                                            <GradientStop Color="Black" Offset="0.78"/>
+                                                            <GradientStop Color="Transparent" Offset="1"/>
+                                                        </LinearGradientBrush>
+                                                    </Grid.OpacityMask>
+                                                    <StackPanel x:Name="LyricsLines" VerticalAlignment="Top"/>
+                                                </Grid>
                                                 <TextBlock Text="LRCLIB" FontSize="8.5" FontWeight="SemiBold" Foreground="#4DFFFFFF" HorizontalAlignment="Right" VerticalAlignment="Bottom"/>
                                             </Grid>
                                             <Border x:Name="ArtBoxC" Width="80" Height="80" CornerRadius="12" VerticalAlignment="Top" Background="#2C2C2E">
