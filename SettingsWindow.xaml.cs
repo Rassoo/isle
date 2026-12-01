@@ -67,12 +67,13 @@ public partial class SettingsWindow : Window
             ("Position", "Size & position", "\uE740", PositionSection, "Look"),
             ("Behaviour", "General", "\uE713", Behaviour, "Behaviour"),
             ("Hotkeys", "Hotkeys", "\uE765", Hotkeys, "Behaviour"),
-            ("Live", "Live events", "\uE945", Live, "Behaviour"),
+            ("Live", "Notifications & cards", "\uE7E7", Live, "Behaviour"),
             ("Sound", "Sound & music", "\uE767", Sound, "Features"),
             ("Weather", "Weather", "\uE706", Weather, "Features"),
             ("Calendar", "Calendar", "\uE787", CalendarSection, "Features"),
             ("Devices", "Devices & focus", "\uE7FC", DevicesSection, "Features"),
-            ("Clipboard", "Clipboard & screenshots", "\uE77F", ClipboardSection, "Features"),
+            ("Clipboard", "Clipboard", "\uE77F", ClipboardSection, "Features"),
+            ("Screenshots", "Screenshots & recording", "\uE722", ScreenshotsSection, "Features"),
             ("Modules", "Tabs & modules", "\uECA5", Modules, "Features"),
             ("Layouts", "Window layouts", "\uF0E2", WindowLayouts, "System"),
             ("Monitors", "Monitors", "\uE7F8", MonitorsSection, "System"),
@@ -376,8 +377,15 @@ public partial class SettingsWindow : Window
         const double W = 620, H = 100;
         var brush = new VisualBrush(pill) { Stretch = Stretch.Fill, ViewboxUnits = BrushMappingMode.Absolute, AutoLayoutContent = false };
         double shownCx = double.NaN;
+        TextBlock openNote = null;
+        System.Windows.Shapes.Rectangle mirrorRef = null;
         void Frame()
         {
+            // while the island is open, the mirror would show a piece of the big panel: say so instead
+            bool open = _island.IsExpanded;
+            if (mirrorRef != null) mirrorRef.Visibility = open ? Visibility.Hidden : Visibility.Visible;
+            if (openNote != null) openNote.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            if (open) { shownCx = double.NaN; return; }
             double w = pill.RenderSize.Width;
             if (w < 4) return;
             // the brush draws the pill where it sits inside its window, so its own offset counts
@@ -400,9 +408,17 @@ public partial class SettingsWindow : Window
             SnapsToDevicePixels = true
         };
         mirror.Unloaded += (_, _) => { pill.SizeChanged -= follow; tick.Stop(); };
+        mirrorRef = mirror;
         var wall = new LinearGradientBrush(Color.FromRgb(0x1E, 0x2A, 0x5A), Color.FromRgb(0x6B, 0x2E, 0x7A), new Point(0, 0), new Point(1, 1));
         var grid = new Grid { Height = 112 };
         grid.Children.Add(mirror);
+        openNote = new TextBlock
+        {
+            Text = L("The island is open — the preview shows the small pill once it closes"), Foreground = new SolidColorBrush(Color.FromArgb(0xCC, 255, 255, 255)),
+            FontSize = 12, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed
+        };
+        grid.Children.Add(openNote);
+        Frame();
         grid.Children.Add(new TextBlock
         {
             Text = L("Live preview"), FontSize = 11, Foreground = new SolidColorBrush(Color.FromArgb(0xAA, 255, 255, 255)),
@@ -530,7 +546,9 @@ public partial class SettingsWindow : Window
         Toggle("Temperature", null, () => S.TempInPill, v => S.TempInPill = v);
         Toggle("Battery", "On computers with a battery", () => S.ShowBattery, v => S.ShowBattery = v);
         Toggle("Keyboard layout", "EN, UK… of the window you're typing in", () => S.LayoutInPill, v => S.LayoutInPill = v);
-        Toggle("Controller in the pill", "Its charge next to the clock while a controller is connected", () => S.ControllerInPill, v => S.ControllerInPill = v);
+        Dropdown("Battery in the pill", "A small icon and the charge next to the clock while that device is connected",
+            () => new List<(string, string)> { (L("Off"), "off"), (L("Controller"), "gamepad"), (L("Mouse"), "mouse"), (L("Keyboard"), "keyboard"), (L("Headphones"), "headset"), (L("Whichever is lowest"), "any") },
+            () => S.BatteryInPill, v => S.BatteryInPill = v);
         Toggle("Next meeting in the pill", "Its name and the minutes left, 15 minutes before it starts", () => S.NextEventInPill, v => S.NextEventInPill = v);
 
         Group("While music plays");
@@ -954,7 +972,7 @@ public partial class SettingsWindow : Window
 
     private void Live()
     {
-        Header("Live events", "Small cards the pill shows when something happens.");
+        Header("Notifications & cards", "Messages and calls from apps, and the small cards the pill shows when something happens.");
         Group("Notifications from apps");
         Toggle("Show notifications in the island", "Telegram, Discord, WhatsApp, Outlook… as a card in the pill, with the sender's picture. Click the card to open the app.",
             () => S.Notifications, v => S.Notifications = v);
@@ -1038,14 +1056,18 @@ public partial class SettingsWindow : Window
 
     private void ClipboardSection()
     {
-        Header("Clipboard & screenshots");
+        Header("Clipboard");
         Group("Clipboard history");
         Toggle("Clicking an entry pastes it", "Otherwise it is only copied. Shift+click always only copies.", () => S.ClickPastes, v => S.ClickPastes = v);
         Seg("History size", "Pinned entries don't count", new[] { ("50", "50"), ("200", "200"), ("500", "500"), ("1000", "1000") },
             () => S.ClipboardLimit.ToString(), v => S.ClipboardLimit = int.Parse(v));
         TextRow("Don't record copies from these programs", "One process name per line. Password managers that mark copies as private are always skipped.",
             () => S.ClipboardIgnoreApps, v => S.ClipboardIgnoreApps = v, multiline: true);
+    }
 
+    private void ScreenshotsSection()
+    {
+        Header("Screenshots & recording", "Ctrl+Alt+S — an area, Ctrl+Alt+R — recording. Shortcuts can be changed in Hotkeys.");
         Group("Screenshots");
         TextRow("Screenshot folder", @"Full path, e.g. C:\Users\Name\Desktop. Empty — Pictures\Screenshots\Isle.",
             () => S.ScreenshotFolder, v => S.ScreenshotFolder = v);
@@ -1053,6 +1075,11 @@ public partial class SettingsWindow : Window
         Seg("Little island after a screenshot", "A small island next to the big one: drag the picture into a chat, click to open. Hover keeps it.",
             new[] { ("Off", "0"), ("5 s", "5"), ("8 s", "8"), ("15 s", "15"), ("30 s", "30"), ("Until closed", "-1") },
             () => S.ShotPeekSeconds.ToString(), v => S.ShotPeekSeconds = int.Parse(v), below: true);
+        Seg("Where it appears", null, new[] { ("Right of the island", "right"), ("Left of the island", "left"), ("Under the island", "below") },
+            () => S.ShotPeekSide, v => S.ShotPeekSide = v, below: true);
+        Seg("Its size", null, new[] { ("Small", "S"), ("Medium", "M"), ("Large", "L") }, () => S.ShotPeekSize, v => S.ShotPeekSize = v);
+        Toggle("Also for Windows screenshots", "Print Screen, Win+Shift+S and the Snipping Tool — when they save to Pictures › Screenshots",
+            () => S.PeekWindowsShots, v => S.PeekWindowsShots = v);
         Toggle("Recent screenshots on the Shelf", "The last 8 screenshots and recordings: drag one into a chat, click to open, right-click to copy", () => S.RecentShots, v => S.RecentShots = v);
         Group("Screen recording");
         Seg("Frames per second", "60 is smoother for games and animations, 30 makes smaller files", new[] { ("30", "30"), ("60", "60") },
@@ -1183,8 +1210,9 @@ public partial class SettingsWindow : Window
         Toggle("Find files", "Alt+Space finds files and folders by name", () => S.FileSearch, v => S.FileSearch = v);
         TextRow("Where to look for files", "Full folder paths, one per line. Empty — desktop, documents, downloads, pictures, music and videos.",
             () => S.SearchFolders, v => S.SearchFolders = v, multiline: true, placeholder: @"D:\Work", after: _island.RebuildFileIndex);
-        Seg("Web search", "Where “Search the web” goes", new[] { ("Google", "Google"), ("Bing", "Bing"), ("DuckDuckGo", "DuckDuckGo"), ("Yandex", "Yandex") },
-            () => S.SearchEngine, v => S.SearchEngine = v, below: true);
+        Seg("Web search", "Where “Search the web” goes. Like my browser: Edge → Bing, Chrome / Firefox / Opera → Google, Brave → Brave Search",
+            new[] { ("Like my browser", "Auto"), ("Google", "Google"), ("Bing", "Bing"), ("DuckDuckGo", "DuckDuckGo") },
+            () => S.SearchEngine is "Yandex" ? "Auto" : S.SearchEngine, v => S.SearchEngine = v, below: true);
     }
 
     /// <summary>A small drawing of Home with the chosen blocks.</summary>
@@ -1533,7 +1561,9 @@ public partial class SettingsWindow : Window
         Group("Batteries");
         Toggle("Device batteries", "PlayStation and Xbox controllers, Bluetooth headphones and mice — on the Control tab, with a card when one runs low",
             () => S.DeviceBatteries, v => S.DeviceBatteries = v);
-        Toggle("Controller in the pill", "Its charge next to the clock while a controller is connected", () => S.ControllerInPill, v => S.ControllerInPill = v);
+        Dropdown("Battery in the pill", "A small icon and the charge next to the clock while that device is connected",
+            () => new List<(string, string)> { (L("Off"), "off"), (L("Controller"), "gamepad"), (L("Mouse"), "mouse"), (L("Keyboard"), "keyboard"), (L("Headphones"), "headset"), (L("Whichever is lowest"), "any") },
+            () => S.BatteryInPill, v => S.BatteryInPill = v);
 
         Group("Focus");
         Seg("Focus length", null, new[] { ("15 min", "15"), ("25 min", "25"), ("45 min", "45"), ("60 min", "60") },

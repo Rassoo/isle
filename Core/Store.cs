@@ -103,6 +103,9 @@ public class Settings
     public bool AnnotateScreenshots { get; set; } = true;
     public bool RecentShots { get; set; } = true;
     public int ShotPeekSeconds { get; set; } = 8;
+    public string ShotPeekSide { get; set; } = "right";        // right, left, below the island
+    public string ShotPeekSize { get; set; } = "M";            // S, M, L
+    public bool PeekWindowsShots { get; set; } = true;         // also for Print Screen / Win+Shift+S / Snipping Tool
     public bool PillGpu { get; set; }
     public bool SmoothMouse { get; set; }
     public string MonitorDevice { get; set; } = "";           // DISPLAY2 — which screen the island is on ("" = main)                     // proportional pointer crossing between screens of different sizes
@@ -123,7 +126,7 @@ public class Settings
     public bool Launcher { get; set; } = true;
     public bool FileSearch { get; set; } = true;
     public string SearchFolders { get; set; } = "";
-    public string SearchEngine { get; set; } = "Google";   // Google | Bing | DuckDuckGo | Yandex
+    public string SearchEngine { get; set; } = "Auto";     // Auto (like the default browser) | Google | Bing | DuckDuckGo
     public List<string> LauncherItems { get; set; } = new();
 
     // ---- Calendar (read from iCal links: Google, Outlook, iCloud …) ----
@@ -134,7 +137,8 @@ public class Settings
 
     // ---- Devices ----
     public bool DeviceBatteries { get; set; } = true;        // controllers, headphones … in Control and cards
-    public bool ControllerInPill { get; set; } = true;       // gamepad % next to the clock while one is connected
+    public bool ControllerInPill { get; set; } = true;       // (old) gamepad % next to the clock
+    public string BatteryInPill { get; set; } = "gamepad";   // whose charge sits next to the clock: off, gamepad, mouse, keyboard, headset, any
 
     // ---- Focus (Pomodoro) ----
     public int FocusMinutes { get; set; } = 25;

@@ -233,6 +233,12 @@ public partial class IslandWindow : Window
             _settings.Version = 9;
             Store.Save("settings.json", _settings);
         }
+        if (_settings.Version < 10)
+        {
+            if (!_settings.ControllerInPill) _settings.BatteryInPill = "off";
+            _settings.Version = 10;
+            Store.Save("settings.json", _settings);
+        }
         if (_settings.Version < 5)
         {
             _settings.Version = 5;
@@ -471,7 +477,11 @@ public partial class IslandWindow : Window
         _collapse.Tick += (_, _) =>
         {
             _collapse.Stop();
-            if (!IsCursorOverPill() && !IsTyping() && PinBtn.IsChecked != true) Collapse();
+            if (PinBtn.IsChecked == true || IsTyping()) return;
+            if (!IsCursorOverPill()) Collapse();
+            // the pointer left the island slowly and still sits on its very edge: keep checking instead of giving up,
+            // otherwise no "mouse left" comes any more and the panel stays open
+            else if (!Pill.IsMouseOver) _collapse.Start();
         };
 
         _eq = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
@@ -589,8 +599,12 @@ public partial class IslandWindow : Window
     //  Expand / collapse
     // =====================================================================
 
+    /// <summary>The pointer has been on the open island (opened by a shortcut it may never come; then it stays open).</summary>
+    private bool _visitedOpen;
+
     private void Pill_MouseEnter(object sender, MouseEventArgs e)
     {
+        if (_expanded) _visitedOpen = true;
         _collapse.Stop();
         if (!_expanded && CurrentAlert == null) _hover.Start();
     }
@@ -646,6 +660,7 @@ public partial class IslandWindow : Window
 
     private void Expand(string tab = null)
     {
+        _visitedOpen = Pill.IsMouseOver;
         _collapse?.Stop();
         if (tab != null) SelectTab(tab);
         if (_expanded) return;
@@ -823,7 +838,8 @@ public partial class IslandWindow : Window
         if (_recorder != null) RecordingTick();
         if (_secs % 2 == 0) _ = _media.PollAsync();
         if (_secs % 2 == 0) { UpdateLiquid(); CheckElsewhere(); }
-        if (_secs == 12) DebugLog($"notifications: {NotificationsStatus ?? "off"}");                     // play/pause noticed by polling, not only by events
+        if (_secs == 12) DebugLog($"notifications: {NotificationsStatus ?? "off"}");
+        if (_secs % 30 == 0 && _phone?.Running == true) DebugLog($"phone: {_phone.NameStatus} url={_phone.Url}");                     // play/pause noticed by polling, not only by events
         if (_secs % 4 == 0) _spectrum.FollowDefaultDevice();
         if (_secs % 120 == 0 && _settings.LiquidEdge && _media.HasMedia && _media.IsPlaying)
             DebugLog($"waves: playing={_media.IsPlaying} running={_spectrum.Running} dev={_spectrum.DeviceName} fmt={_spectrum.Format} start=[{_spectrum.StartInfo}] packets={_spectrum.Packets} meter={_spectrum.UsingMeter} peak={_spectrum.LastPeak:0.000} frames={_spectrum.Frames} restarts={_spectrum.Restarts} energy={_spectrum.Energy:0.00} err={_spectrum.LastError}");
@@ -1447,7 +1463,8 @@ public partial class IslandWindow : Window
         if (!music && pad != null)
         {
             CompactRight.Inlines.Add(new Run("   "));
-            CompactRight.Inlines.Add(new Run("\uE7FC") { FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 12.5, BaselineAlignment = BaselineAlignment.Center });
+            CompactRight.Inlines.Add(new Run(pad.Glyph) { FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 12.5, BaselineAlignment = BaselineAlignment.Center,
+                                                          Foreground = pad.Percent is <= 15 && !pad.Charging ? new SolidColorBrush(Color.FromRgb(0xFF, 0x45, 0x3A)) : CompactRight.Foreground });
             CompactRight.Inlines.Add(new Run(" " + pad.Text));
         }
         CompactProgress.Visibility = music && _media.Duration > TimeSpan.Zero ? Visibility.Visible : Visibility.Collapsed;
@@ -2211,6 +2228,7 @@ public partial class IslandWindow : Window
         UpdateLiquid();
         ApplyNotifications();
         ApplyMouseBridge();
+        ApplyShotWatcher();
         ApplySwitcher();
         ApplyOpacity();
         PlaceWindow();
@@ -2301,6 +2319,12 @@ public partial class IslandWindow : Window
 
     private void OnFastTick()
     {
+        // safety net: open, the pointer far away, nothing pending to close it → close it
+        if (Pill.IsMouseOver) _visitedOpen = true;
+        if (_expanded && _visitedOpen && !_collapse.IsEnabled && PinBtn.IsChecked != true && !IsTyping() && !Pill.IsMouseOver && !IsCursorOverPill()
+            && Mouse.LeftButton != MouseButtonState.Pressed)
+            _collapse.Start();
+
         if (_settings.LiquidEdge && !_expanded && _liquidTimer == null) CheckCursorPull();
         if (_settings.MusicPill == "Lyrics" && _lyrics != null && !_expanded && _media.IsPlaying) UpdateCompact();
         if (_expanded && _lyrics != null && LyricsPanel.IsVisible) ShowLyrics();
@@ -2461,6 +2485,15 @@ public partial class IslandWindow : Window
 
     private void Pill_MouseWheel(object sender, MouseWheelEventArgs e)
     {
+        // the player list handles its own wheel (scrolling, or a player's own volume)
+        if (PlayersPanel.IsVisible && PlayersPanel.IsMouseOver) return;
+        // over any other slider (an app in the mixer, brightness…): that slider moves, not the main volume
+        if (FindAncestor<Slider>(e.OriginalSource as DependencyObject) is { } other && other != VolumeSlider)
+        {
+            other.Value = Math.Clamp(other.Value + (e.Delta > 0 ? 1 : -1) * (other.Maximum - other.Minimum) / 25, other.Minimum, other.Maximum);
+            e.Handled = true;
+            return;
+        }
         // don't hijack scrolling inside lists
         if (_expanded && FindAncestor<ScrollViewer>(e.OriginalSource as DependencyObject) != null &&
             FindAncestor<Slider>(e.OriginalSource as DependencyObject) == null) return;
@@ -2528,6 +2561,21 @@ public partial class IslandWindow : Window
         }
         PlayersList.ItemsSource = null;
         PlayersList.ItemsSource = _media.Players;
+    }
+
+    /// <summary>
+    /// The wheel over the player list: over a player's slider it changes that player's volume, anywhere else it scrolls
+    /// the list — never the main volume, which the wheel controls elsewhere on the island.
+    /// </summary>
+    private void PlayersPanel_Wheel(object sender, MouseWheelEventArgs e)
+    {
+        e.Handled = true;
+        for (var d = e.OriginalSource as DependencyObject; d != null; d = VisualTreeHelper.GetParent(d))
+        {
+            if (d is Slider sl) { sl.Value = Math.Clamp(sl.Value + (e.Delta > 0 ? 4 : -4), 0, 100); return; }
+            if (d == PlayersScroll) break;
+        }
+        PlayersScroll.ScrollToVerticalOffset(PlayersScroll.VerticalOffset - e.Delta / 3.0);
     }
 
     // dragging a player's volume must not also select that player

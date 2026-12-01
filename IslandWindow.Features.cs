@@ -57,7 +57,8 @@ public partial class IslandWindow
     private void FeaturesTick(long secs)
     {
         if (secs % 900 == 0 && _settings.Calendars.Count > 0) _ = _calendar.RefreshAsync(_settings.Calendars);
-        if (secs % 60 == 30) _ = ScanDevicesAsync();
+        // batteries: every 20 s, every 5 s while the Control tab is open (plugging in a cable shows up quickly)
+        if (secs % 20 == 10 || (_expanded && TabControl.IsChecked == true && secs % 5 == 0)) _ = ScanDevicesAsync();
         if (secs % (6 * 3600) == 0 && secs > 0) _ = CheckUpdatesAsync(false);
         CalendarCards();
         if (secs % 2 == 0 && _settings.AutoArrange && _settings.WindowRules.Count > 0)
@@ -699,6 +700,8 @@ public partial class IslandWindow
     //  Device batteries
     // =====================================================================
 
+    private string _lastLogiLog;
+
     private async Task ScanDevicesAsync()
     {
         if (!_settings.DeviceBatteries || _scanning) return;
@@ -706,6 +709,8 @@ public partial class IslandWindow
         try
         {
             var list = await _batteries.ScanAsync();
+            var logi = LogitechBattery.LastScan + $" · shown {list.Count} " + LogitechBattery.LastError;
+            if (logi != _lastLogiLog) { _lastLogiLog = logi; DebugLog(logi); }
             var keys = list.Select(d => d.Key).ToHashSet();
             if (_knownDevices != null)
                 foreach (var d in list.Where(d => !_knownDevices.Contains(d.Key) && d.Kind == "gamepad"))
@@ -727,8 +732,17 @@ public partial class IslandWindow
     }
 
     /// <summary>The controller shown in the idle pill, if any.</summary>
-    private DeviceBattery PillController() =>
-        _settings.ControllerInPill && _settings.DeviceBatteries ? _batteries.Devices.FirstOrDefault(d => d.Kind == "gamepad") : null;
+    private DeviceBattery PillController()
+    {
+        if (!_settings.DeviceBatteries) return null;
+        var devs = _batteries.Devices;
+        return _settings.BatteryInPill switch
+        {
+            "off" => null,
+            "any" => devs.Where(d => d.Percent != null).OrderBy(d => d.Percent).FirstOrDefault(),     // whichever runs out first
+            var kind => devs.FirstOrDefault(d => d.Kind == kind)
+        };
+    }
 
     // =====================================================================
     //  Focus (Pomodoro)

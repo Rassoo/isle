@@ -173,17 +173,19 @@ public class LauncherService
         var top = results.OrderByDescending(r => r.Score).Take(8).ToList();
 
         // Web search is always the last option
-        var engine = Settings?.SearchEngine ?? "Google";
+        var engine = Settings?.SearchEngine ?? "Auto";
+        if (engine is "Auto" or "Yandex") engine = BrowserEngine();
         var url = engine switch
         {
             "Bing" => "https://www.bing.com/search?q=",
             "DuckDuckGo" => "https://duckduckgo.com/?q=",
             "Yandex" => "https://yandex.com/search/?text=",
+            "Brave" => "https://search.brave.com/search?q=",
             _ => "https://www.google.com/search?q="
         };
         top.Add(new CmdResult
         {
-            Icon = "🔎", Title = $"Search the web for “{q}”", Subtitle = engine, Score = 0,
+            Icon = "🔎", Title = string.Format(Isle.Core.Loc.T("Search the web for “{0}”"), q), Subtitle = engine, Score = 0,
             Run = () => Open(url + Uri.EscapeDataString(q))
         });
         return top;
@@ -242,6 +244,22 @@ public class LauncherService
             return d.ToString("0.##########", CultureInfo.InvariantCulture);
         }
         catch { return null; }
+    }
+
+    /// <summary>The search engine that goes with the default browser: Edge → Bing, Brave → Brave, Yandex Browser → Yandex, the rest → Google.</summary>
+    public static string BrowserEngine()
+    {
+        try
+        {
+            using var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice");
+            var prog = (k?.GetValue("ProgId") as string ?? "").ToLowerInvariant();
+            if (prog.Contains("msedge") || prog.StartsWith("appx")) return "Bing";
+            if (prog.Contains("brave")) return "Brave";
+            if (prog.Contains("yandex")) return "Yandex";
+            if (prog.Contains("duckduckgo")) return "DuckDuckGo";
+        }
+        catch { }
+        return "Google";
     }
 
     public static void Open(string target)

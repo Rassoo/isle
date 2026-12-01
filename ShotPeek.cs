@@ -20,16 +20,16 @@ public class ShotPeek : Window
     private readonly DispatcherTimer _life = new();
     private readonly string _path;
 
-    public static void Show(string path, BitmapSource thumb, string title, string sub, Rect besideIsland, int seconds)
+    public static void Show(string path, BitmapSource thumb, string title, string sub, Rect besideIsland, int seconds, string side = "right", double size = 1)
     {
         _current?.Close();
-        _current = new ShotPeek(path, thumb, title, sub, besideIsland, seconds);
+        _current = new ShotPeek(path, thumb, title, sub, besideIsland, seconds, side, size);
         _current.Show();
     }
 
     public static void CloseCurrent() => _current?.Close();
 
-    private ShotPeek(string path, BitmapSource thumb, string title, string sub, Rect island, int seconds)
+    private ShotPeek(string path, BitmapSource thumb, string title, string sub, Rect island, int seconds, string side, double size)
     {
         _path = path;
         WindowStyle = WindowStyle.None;
@@ -99,17 +99,33 @@ public class ShotPeek : Window
             Margin = new Thickness(10), RenderTransformOrigin = new Point(0, 0.5), RenderTransform = new ScaleTransform(0.85, 0.85), Opacity = 0,
             Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 14, ShadowDepth = 2, Opacity = 0.45 }
         };
+        if (Math.Abs(size - 1) > 0.01) body.LayoutTransform = new ScaleTransform(size, size);
         // dragging the black part moves the little island itself
         body.MouseLeftButtonDown += (_, e) => { if (e.OriginalSource == body || e.OriginalSource is TextBlock) try { DragMove(); } catch { } };
         Content = body;
 
         Loaded += (_, _) =>
         {
-            // right next to the main island, at the same height
+            // next to the main island: on its right, on its left, or just under it
             var src = PresentationSource.FromVisual(this);
             double k = src?.CompositionTarget?.TransformFromDevice.M11 ?? 1;
-            Left = island.Right * k + 2;
-            Top = island.Top * k - 10 + Math.Max(0, (island.Height * k - (ActualHeight - 20)) / 2);
+            switch (side)
+            {
+                case "left":
+                    Left = island.Left * k - ActualWidth - 2;
+                    Top = island.Top * k - 10 + Math.Max(0, (island.Height * k - (ActualHeight - 20)) / 2);
+                    body.RenderTransformOrigin = new Point(1, 0.5);
+                    break;
+                case "below":
+                    Left = (island.Left + island.Width / 2) * k - ActualWidth / 2;
+                    Top = island.Bottom * k - 4;
+                    body.RenderTransformOrigin = new Point(0.5, 0);
+                    break;
+                default:
+                    Left = island.Right * k + 2;
+                    Top = island.Top * k - 10 + Math.Max(0, (island.Height * k - (ActualHeight - 20)) / 2);
+                    break;
+            }
             var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
             body.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(180)));
             ((ScaleTransform)body.RenderTransform).BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(260)) { EasingFunction = ease });

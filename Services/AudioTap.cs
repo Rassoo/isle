@@ -16,6 +16,9 @@ public sealed class AudioTap : IDisposable
     private double _pos;                            // resampler position inside the incoming frames
     private float _lastL, _lastR;
     public float Gain = 1f;
+    public string Label = "";
+    public long Frames { get; private set; }
+    public string Format => $"{_cap.WaveFormat.SampleRate}Hz {_cap.WaveFormat.BitsPerSample}bit {_cap.WaveFormat.Encoding} x{_cap.WaveFormat.Channels}";
 
     public AudioTap(bool loopback, MMDevice device = null)
     {
@@ -34,6 +37,7 @@ public sealed class AudioTap : IDisposable
         bool isFloat = fmt.Encoding == WaveFormatEncoding.IeeeFloat
                        || (fmt is WaveFormatExtensible x && x.SubFormat == new Guid("00000003-0000-0010-8000-00aa00389b71"));
         int frames = e.BytesRecorded / (bytes * ch);
+        Frames += frames;
         var b = e.Buffer;
         float S(int o) => bytes switch
         {

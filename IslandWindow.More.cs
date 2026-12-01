@@ -40,9 +40,72 @@ public partial class IslandWindow
     private bool PeekShot(string path, BitmapSource thumb, string title, string sub)
     {
         if (_settings.ShotPeekSeconds == 0 || path == null) return false;
-        ShotPeek.Show(path, thumb, title, sub, PillScreenRect(), _settings.ShotPeekSeconds);
+        double size = _settings.ShotPeekSize switch { "S" => 0.85, "L" => 1.3, _ => 1.0 };
+        ShotPeek.Show(path, thumb, title, sub, PillScreenRect(), _settings.ShotPeekSeconds, _settings.ShotPeekSide, size);
         return true;
     }
+
+    // ---------- screenshots taken with Windows' own tools (Print Screen, Win+Shift+S, Snipping Tool) ----------
+
+    private FileSystemWatcher _shotWatcher;
+
+    private void ApplyShotWatcher()
+    {
+        bool want = _settings.ShotPeekSeconds != 0 && _settings.PeekWindowsShots;
+        if (!want) { _shotWatcher?.Dispose(); _shotWatcher = null; return; }
+        if (_shotWatcher != null) return;
+        try
+        {
+            var dir = KnownScreenshots();
+            if (dir == null || !Directory.Exists(dir)) return;
+            _shotWatcher = new FileSystemWatcher(dir) { IncludeSubdirectories = false, EnableRaisingEvents = true };
+            _shotWatcher.Created += (_, e) =>
+            {
+                if (!(e.FullPath.EndsWith(".png", StringComparison.OrdinalIgnoreCase) || e.FullPath.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase))) return;
+                _ = Task.Run(async () =>
+                {
+                    // Windows is still writing it: wait until it can be read
+                    for (int i = 0; i < 20; i++)
+                    {
+                        try { using var f = File.Open(e.FullPath, FileMode.Open, FileAccess.Read, FileShare.Read); if (f.Length > 0) break; } catch { }
+                        await Task.Delay(150);
+                    }
+                    BitmapSource thumb = null;
+                    try
+                    {
+                        var bi = new BitmapImage();
+                        bi.BeginInit(); bi.CacheOption = BitmapCacheOption.OnLoad; bi.DecodePixelHeight = 160; bi.UriSource = new Uri(e.FullPath); bi.EndInit(); bi.Freeze();
+                        thumb = bi;
+                    }
+                    catch { }
+                    await Dispatcher.InvokeAsync(() => PeekShot(e.FullPath, thumb, L("Screenshot"), System.IO.Path.GetFileName(e.FullPath)));
+                });
+            };
+        }
+        catch { _shotWatcher = null; }
+    }
+
+    /// <summary>Windows' Screenshots folder (Pictures\Screenshots, whatever language it shows in).</summary>
+    private static string KnownScreenshots()
+    {
+        try
+        {
+            var id = new Guid("b7bede81-df94-4682-a7d8-57a52620b86f");
+            if (SHGetKnownFolderPath(ref id, 0, IntPtr.Zero, out var p) == 0)
+            {
+                var s = System.Runtime.InteropServices.Marshal.PtrToStringUni(p);
+                System.Runtime.InteropServices.Marshal.FreeCoTaskMem(p);
+                return s;
+            }
+        }
+        catch { }
+        return System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "Screenshots");
+    }
+
+    [System.Runtime.InteropServices.DllImport("shell32.dll")]
+    private static extern int SHGetKnownFolderPath(ref Guid id, uint flags, IntPtr token, out IntPtr path);
+
+    public bool IsExpanded => _expanded;
 
     /// <summary>The pill itself, for the live preview in Settings.</summary>
     public FrameworkElement PillElement => Pill;
@@ -371,8 +434,23 @@ public partial class IslandWindow
             Kind = "call", Title = n.Title, Sub = $"{n.App} · {L("calling")}", Thumb = pic, ThumbIsIcon = pic != null, RoundThumb = pic != null,
             Sticky = true, Rings = 99, OnClick = () => OpenAppById(n.AppId)
         };
-        card.Actions.Add((null, "\uE717", true, () => { OpenAppById(n.AppId); DismissCard(card); }));
-        card.Actions.Add((null, "\uE711", false, () => DismissCard(card)));
+        // the banner's own Accept / Decline, pressed for the app; without them: open the app
+        static bool Like(string label, params string[] words) => words.Any(w => label.Contains(w, StringComparison.OrdinalIgnoreCase));
+        var accept = n.Actions.FirstOrDefault(a => Like(a.Label, "accept", "answer", "прин", "ответ", "прий", "відпов", "répondre", "accepter", "join"));
+        var decline = n.Actions.FirstOrDefault(a => Like(a.Label, "decline", "reject", "ignore", "dismiss", "отклон", "сброс", "відхил", "refuser", "ignorer"));
+        if (accept.Label != null)
+            card.Actions.Add((null, "\uE717", true, (Action)(() =>
+            {
+                if (!Isle.Services.ToastActions.Invoke(n.AppId, accept.Args, accept.Type)) OpenAppById(n.AppId);
+                DismissCard(card);
+            })));
+        else
+            card.Actions.Add((null, "\uE717", true, () => { OpenAppById(n.AppId); DismissCard(card); }));
+        card.Actions.Add((null, "\uE711", false, (Action)(() =>
+        {
+            if (decline.Label != null) Isle.Services.ToastActions.Invoke(n.AppId, decline.Args, decline.Type);
+            DismissCard(card);
+        })));
         ShowCard(card);
         // calls stop ringing on their own after about half a minute
         var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(40) };
@@ -402,7 +480,7 @@ public partial class IslandWindow
     {
         if (_recorder != null) return;
         var path = System.IO.Path.Combine(ShotsFolder, $"Recording {DateTime.Now:yyyy-MM-dd HHmmss}.mp4");
-        var rec = new ScreenRecorder(r.X, r.Y, r.Width, r.Height, path, _settings.RecordFps, _settings.RecordCursor, _settings.RecordAudio);
+        var rec = new ScreenRecorder(r.X, r.Y, r.Width, r.Height, path, _settings.RecordFps, _settings.RecordCursor, _settings.RecordAudio) { MicId = _settings.MicDevice };
         try
         {
             // the REC pill itself must not end up in the video
@@ -441,6 +519,7 @@ public partial class IslandWindow
         try
         {
             var path = await rec.StopAsync();
+            DebugLog("recording: audio=" + _settings.RecordAudio + rec.AudioInfo);
             var len = new FileInfo(path).Length;
             var card = new AlertData
             {

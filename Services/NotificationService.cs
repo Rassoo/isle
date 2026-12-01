@@ -10,6 +10,8 @@ public sealed class IncomingNotification
     public long Id;
     public string AppId, App, Title, Body, ImagePath;
     public bool IsCall;
+    /// <summary>The banner's own buttons: label, what it sends to the app, how.</summary>
+    public List<(string Label, string Args, string Type)> Actions = new();
     public DateTime Arrived;
 }
 
@@ -121,6 +123,12 @@ public sealed class NotificationService : IDisposable
             var texts = (binding ?? x.Root)!.Descendants("text").Select(t => t.Value.Trim()).Where(t => t.Length > 0).ToList();
             note.Title = texts.FirstOrDefault() ?? note.App;
             note.Body = string.Join(" · ", texts.Skip(1));
+            foreach (var a in x.Descendants("action"))
+            {
+                var label = (string)a.Attribute("content");
+                if (string.IsNullOrWhiteSpace(label) || (string)a.Attribute("placement") == "contextMenu") continue;
+                note.Actions.Add((label, (string)a.Attribute("arguments") ?? "", (string)a.Attribute("activationType") ?? "foreground"));
+            }
             var all = (note.Title + " " + note.Body).ToLowerInvariant();
             note.IsCall = scenario.Equals("incomingCall", StringComparison.OrdinalIgnoreCase)
                           || new[] { "incoming call", "is calling", "calling you", "incoming video call", "входящий звонок", "звонит", "вхідний дзвінок", "дзвонить", "appel entrant", "vous appelle" }.Any(all.Contains);

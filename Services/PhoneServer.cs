@@ -23,6 +23,7 @@ public class PhoneServer : IDisposable
     /// <summary>The same link with the PC's number, for phones that can't find isle.local.</summary>
     public string NumericUrl { get; private set; }
     public bool HasName => _mdns != null;
+    public string NameStatus => _mdns == null ? "no mDNS" : $"mdns packets={_mdns.Seen} asked={_mdns.Asked} by={_mdns.LastAsker}";
     /// <summary>Isle's icon for the phone's home screen.</summary>
     public static byte[] Icon { get; set; }
     public bool Running => _listener != null;

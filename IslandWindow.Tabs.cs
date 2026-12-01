@@ -1013,7 +1013,8 @@ public partial class IslandWindow
                     InputHelper.PressCombo(0x5B, 0x10, 0x52);   // Win+Shift+R: Windows screen recorder (Snipping Tool)
                     break;
                 }
-                CaptureOverlay.SelectRegion(L("Select what to record · click for the whole screen · Esc to cancel"), r => _ = StartRecording(r));
+                CaptureOverlay.SelectRegion(L("Drag to record an area · or pick below · Esc to cancel"), r => _ = StartRecording(r),
+                    _settings.RecordAudio, v => { _settings.RecordAudio = v; SaveSettings(); });
                 break;
             case "command":
                 _cmd?.Toggle();

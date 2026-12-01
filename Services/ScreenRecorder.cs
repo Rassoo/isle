@@ -23,8 +23,10 @@ public sealed class ScreenRecorder
     public BitmapSource FirstFrame { get; private set; }
     public int Frames { get; private set; }
     public int Dropped { get; private set; }
+    public string AudioInfo { get; private set; } = "";
 
     private readonly int _x, _y, _w, _h, _fps;
+    private readonly int _srcW, _srcH;              // what is grabbed; _w/_h is what's encoded (smaller for very wide areas)
     private readonly bool _cursor;
     private readonly Stopwatch _clock = new();
     private readonly BlockingCollection<(byte[] Px, TimeSpan At)> _queue = new(new ConcurrentQueue<(byte[], TimeSpan)>(), 12);
@@ -40,7 +42,10 @@ public sealed class ScreenRecorder
     {
         _audio = audio ?? "none";
         // H.264 wants even sizes
-        _x = x; _y = y; _w = Math.Max(16, w & ~1); _h = Math.Max(16, h & ~1);
+        _x = x; _y = y; _srcW = Math.Max(16, w); _srcH = Math.Max(16, h);
+        // video encoders stop at 4K: all screens side by side are scaled down to fit
+        double k = Math.Min(1.0, Math.Min(3840.0 / _srcW, 2160.0 / _srcH));
+        _w = Math.Max(16, (int)(_srcW * k) & ~1); _h = Math.Max(16, (int)(_srcH * k) & ~1);
         _fps = Math.Clamp(fps, 10, 60);
         _cursor = cursor;
         OutputPath = outputPath;
@@ -79,9 +84,9 @@ public sealed class ScreenRecorder
         if (withSound)
         {
             // what the PC plays and/or the microphone, mixed; a device that can't be opened is just left out
-            if (_audio is "pc" or "pcmic") try { _taps.Add(new AudioTap(true)); } catch { }
-            if (_audio is "mic" or "pcmic") try { _taps.Add(new AudioTap(false)); } catch { }
-            foreach (var t in _taps) try { t.Start(); } catch { }
+            if (_audio is "pc" or "pcmic") try { _taps.Add(new AudioTap(true) { Label = "pc" }); } catch (Exception ex) { AudioInfo += " pc-fail:" + ex.Message; }
+            if (_audio is "mic" or "pcmic") try { _taps.Add(new AudioTap(false, MicDevice()) { Label = "mic", Gain = 1.4f }); } catch (Exception ex) { AudioInfo += " mic-fail:" + ex.Message; }
+            foreach (var t in _taps) try { t.Start(); } catch (Exception ex) { AudioInfo += $" {t.Label}-start-fail:" + ex.Message; }
         }
         _clock.Start();
         if (withSound)
@@ -106,7 +111,7 @@ public sealed class ScreenRecorder
         _audioPump?.Join(2000);
         _queue.CompleteAdding();
         _audioQ.CompleteAdding();
-        foreach (var t in _taps) t.Dispose();
+        foreach (var t in _taps) { AudioInfo += $" {t.Label}: {t.Format} frames={t.Frames}"; t.Dispose(); }
         if (_encode != null) await _encode;
         return OutputPath;
     }
@@ -165,6 +170,21 @@ public sealed class ScreenRecorder
         }
     }
 
+    /// <summary>The microphone chosen in Isle's Sound settings, else the one Windows uses for calls (the one people talk into).</summary>
+    public string MicId { get; set; }
+
+    private NAudio.CoreAudioApi.MMDevice MicDevice()
+    {
+        var en = new NAudio.CoreAudioApi.MMDeviceEnumerator();
+        try
+        {
+            if (!string.IsNullOrEmpty(MicId)) return en.GetDevice(MicId);
+        }
+        catch { }
+        try { return en.GetDefaultAudioEndpoint(NAudio.CoreAudioApi.DataFlow.Capture, NAudio.CoreAudioApi.Role.Communications); }
+        catch { return en.GetDefaultAudioEndpoint(NAudio.CoreAudioApi.DataFlow.Capture, NAudio.CoreAudioApi.Role.Console); }
+    }
+
     private void GrabLoop()
     {
         IntPtr screen = GetDC(IntPtr.Zero), mem = CreateCompatibleDC(screen);
@@ -184,7 +204,8 @@ public sealed class ScreenRecorder
                 next += frameTime;
                 if (now - next > frameTime * 3) next = now + frameTime;   // fell behind: don't try to catch up with a burst
 
-                BitBlt(mem, 0, 0, _w, _h, screen, _x, _y, 0x00CC0020);
+                if (_w == _srcW && _h == _srcH) BitBlt(mem, 0, 0, _w, _h, screen, _x, _y, 0x00CC0020);
+                else { SetStretchBltMode(mem, 4 /*HALFTONE*/); StretchBlt(mem, 0, 0, _w, _h, screen, _x, _y, _srcW, _srcH, 0x00CC0020); }
                 if (_cursor) DrawCursor(mem);
                 var px = new byte[size];
                 Marshal.Copy(bits, px, 0, size);
@@ -223,7 +244,8 @@ public sealed class ScreenRecorder
             if (ii.hbmMask != IntPtr.Zero) DeleteObject(ii.hbmMask);
             if (ii.hbmColor != IntPtr.Zero) DeleteObject(ii.hbmColor);
         }
-        DrawIconEx(dc, ci.x - _x - hx, ci.y - _y - hy, ci.hCursor, 0, 0, 0, IntPtr.Zero, 3);
+        double kx = _w / (double)_srcW, ky = _h / (double)_srcH;
+        DrawIconEx(dc, (int)((ci.x - _x) * kx) - hx, (int)((ci.y - _y) * ky) - hy, ci.hCursor, 0, 0, 0, IntPtr.Zero, 3);
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -242,6 +264,8 @@ public sealed class ScreenRecorder
     [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
     [DllImport("gdi32.dll")] private static extern bool BitBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, int rop);
     [DllImport("gdi32.dll")] private static extern bool DeleteDC(IntPtr dc);
+    [DllImport("gdi32.dll")] private static extern bool StretchBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, int sw, int sh, int rop);
+    [DllImport("gdi32.dll")] private static extern int SetStretchBltMode(IntPtr dc, int mode);
     [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr obj);
     [DllImport("user32.dll")] private static extern bool GetCursorInfo(ref CURSORINFO ci);
     [DllImport("user32.dll")] private static extern bool GetIconInfo(IntPtr icon, out ICONINFO ii);

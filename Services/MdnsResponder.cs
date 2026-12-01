@@ -27,7 +27,7 @@ public sealed class MdnsResponder : IDisposable
             _udp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
             _udp.Client.Bind(new IPEndPoint(IPAddress.Any, 5353));
             _udp.JoinMulticastGroup(Group, _ip);
-            _udp.MulticastLoopback = false;
+            _udp.MulticastLoopback = true;     // the PC itself can find isle.local too (and it can be tested here)
             _cts = new CancellationTokenSource();
             _ = Loop(_cts.Token);
             return true;
@@ -43,19 +43,28 @@ public sealed class MdnsResponder : IDisposable
             try { r = await _udp.ReceiveAsync(ct); } catch { break; }
             try
             {
-                if (!AsksForUs(r.Buffer, out ushort id)) continue;
-                var answer = Answer(r.RemoteEndPoint.Port == 5353 ? (ushort)0 : id);
-                // normal mDNS answers go to everyone; "legacy" one-shot queries get a direct reply
+                Seen++;
+                if (!AsksForUs(r.Buffer, out ushort id, out bool unicast, out int qtype)) continue;
+                Asked++;
+                LastAsker = r.RemoteEndPoint.Address.ToString();
+                bool legacy = r.RemoteEndPoint.Port != 5353;
+                if (legacy && qtype == 28) continue;            // one-shot "IPv6 address?" — we only have an IPv4 one
+                var answer = Answer(legacy ? id : (ushort)0, legacy);
+                // normal mDNS answers go to everyone; "legacy" one-shot queries and "answer me directly" (QU) ones get a direct reply
                 if (r.RemoteEndPoint.Port == 5353) await _udp.SendAsync(answer, answer.Length, new IPEndPoint(Group, 5353));
-                else await _udp.SendAsync(answer, answer.Length, r.RemoteEndPoint);
+                if (r.RemoteEndPoint.Port != 5353 || unicast) await _udp.SendAsync(answer, answer.Length, r.RemoteEndPoint);
             }
             catch { }
         }
     }
 
-    private static bool AsksForUs(byte[] b, out ushort id)
+    public int Seen { get; private set; }
+    public int Asked { get; private set; }
+    public string LastAsker { get; private set; }
+
+    private static bool AsksForUs(byte[] b, out ushort id, out bool unicast, out int qtype)
     {
-        id = 0;
+        id = 0; unicast = false; qtype = 0;
         if (b.Length < 12) return false;
         id = (ushort)(b[0] << 8 | b[1]);
         if ((b[2] & 0x80) != 0) return false;                    // a response, not a question
@@ -65,8 +74,9 @@ public sealed class MdnsResponder : IDisposable
             var name = ReadName(b, ref o);
             if (o + 4 > b.Length) return false;
             int type = b[o] << 8 | b[o + 1];
+            unicast = (b[o + 2] & 0x80) != 0;
             o += 4;
-            if (string.Equals(name, Name, StringComparison.OrdinalIgnoreCase) && type is 1 or 255) return true;
+            if (string.Equals(name, Name, StringComparison.OrdinalIgnoreCase) && type is 1 or 255 or 28) { qtype = type; return true; }
         }
         return false;
     }
@@ -93,12 +103,15 @@ public sealed class MdnsResponder : IDisposable
         return sb.ToString();
     }
 
-    private byte[] Answer(ushort id)
+    /// <summary>The answer; a one-shot ("legacy") question must get its question back and a short lifetime, or it's ignored.</summary>
+    private byte[] Answer(ushort id, bool legacy)
     {
-        var m = new List<byte> { (byte)(id >> 8), (byte)id, 0x84, 0x00, 0, 0, 0, 1, 0, 0, 0, 0 };
-        foreach (var label in Name.Split('.')) { m.Add((byte)label.Length); m.AddRange(Encoding.ASCII.GetBytes(label)); }
-        m.Add(0);
-        m.AddRange(new byte[] { 0, 1, 0x80, 1, 0, 0, 0, 120, 0, 4 });   // A, IN + cache-flush, TTL 120, 4 bytes
+        var m = new List<byte> { (byte)(id >> 8), (byte)id, 0x84, 0x00, 0, (byte)(legacy ? 1 : 0), 0, 1, 0, 0, 0, 0 };
+        void NameBytes() { foreach (var label in Name.Split('.')) { m.Add((byte)label.Length); m.AddRange(Encoding.ASCII.GetBytes(label)); } m.Add(0); }
+        if (legacy) { NameBytes(); m.AddRange(new byte[] { 0, 1, 0, 1 }); }        // the question: A, IN
+        NameBytes();
+        m.AddRange(legacy ? new byte[] { 0, 1, 0, 1, 0, 0, 0, 10, 0, 4 }           // A, IN, TTL 10
+                          : new byte[] { 0, 1, 0x80, 1, 0, 0, 0, 120, 0, 4 });   // A, IN + cache-flush, TTL 120
         m.AddRange(_ip.GetAddressBytes());
         return m.ToArray();
     }

@@ -153,12 +153,87 @@ public class CaptureOverlay : Window
     private Action<BitmapSource> _copyText;
 
     /// <summary>Choose an area (or click for a whole monitor) and get it back in screen pixels — for recording.</summary>
-    public static void SelectRegion(string hint, Action<Int32Rect> done)
+    /// <summary>
+    /// Choosing what to record: drag an area, or press "This screen" / "All screens" on the bar; the bar also picks the sound.
+    /// </summary>
+    public static void SelectRegion(string hint, Action<Int32Rect> done, string audio = null, Action<string> audioChanged = null)
     {
         var shot = ScreenCapture.Capture(ScreenCapture.VirtualScreen, out var px);
         var o = new CaptureOverlay(shot, px, false, hint, null, null, false);
         o._onRegion = done;
+        o._audio = audio;
+        o._audioChanged = audioChanged;
+        o.Loaded += (_, _) => o.RecordBar();
         o.Show();
+    }
+
+    private string _audio;
+    private Action<string> _audioChanged;
+
+    private void RecordBar()
+    {
+        var sp = new StackPanel { Orientation = Orientation.Horizontal };
+        Border Chip(string glyph, string text, Action click, bool on = false)
+        {
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            if (glyph != null) row.Children.Add(new TextBlock { Text = glyph, FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 12, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 7, 0) });
+            row.Children.Add(new TextBlock { Text = Loc.T(text), Foreground = Brushes.White, FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center });
+            var b = new Border
+            {
+                Child = row, Padding = new Thickness(12, 7, 12, 7), CornerRadius = new CornerRadius(10), Margin = new Thickness(2, 0, 2, 0), Cursor = Cursors.Hand,
+                Background = on ? new SolidColorBrush(Color.FromArgb(0x4D, 255, 255, 255)) : new SolidColorBrush(Color.FromArgb(0x1A, 255, 255, 255))
+            };
+            b.MouseLeftButtonDown += (_, e) => e.Handled = true;
+            b.MouseLeftButtonUp += (_, e) => { e.Handled = true; click(); };
+            return b;
+        }
+        sp.Children.Add(Chip("\uE7F4", "This screen", () => RecordMonitor(false)));
+        sp.Children.Add(Chip("\uE7F8", "All screens", () => RecordMonitor(true)));
+        sp.Children.Add(new Border { Width = 1, Height = 22, Background = new SolidColorBrush(Color.FromArgb(0x33, 255, 255, 255)), Margin = new Thickness(8, 0, 8, 0) });
+        sp.Children.Add(new TextBlock { Text = Loc.T("Sound") + ":", Foreground = new SolidColorBrush(Color.FromArgb(0xAA, 255, 255, 255)), FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0) });
+        var sound = new StackPanel { Orientation = Orientation.Horizontal };
+        void Sounds()
+        {
+            sound.Children.Clear();
+            foreach (var (label, val, g) in new[] { ("None", "none", "\uE74F"), ("PC", "pc", "\uE7F5"), ("Microphone", "mic", "\uE720"), ("PC + mic", "pcmic", "\uE767") })
+            {
+                var v = val;
+                sound.Children.Add(Chip(g, label, () => { _audio = v; _audioChanged?.Invoke(v); Sounds(); }, _audio == v));
+            }
+        }
+        Sounds();
+        sp.Children.Add(sound);
+        var bar = new Border
+        {
+            Background = new SolidColorBrush(Color.FromArgb(0xF2, 0x1C, 0x1C, 0x1E)), CornerRadius = new CornerRadius(14), Padding = new Thickness(6),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(0x33, 255, 255, 255)), BorderThickness = new Thickness(1), Child = sp, Cursor = Cursors.Arrow
+        };
+        bar.MouseLeftButtonDown += (_, e) => e.Handled = true;
+        bar.MouseLeftButtonUp += (_, e) => e.Handled = true;
+        _recBar = bar;
+        _canvas.Children.Add(bar);
+        bar.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        Canvas.SetLeft(bar, Canvas.GetLeft(_hint) + _hint.DesiredSize.Width / 2 - bar.DesiredSize.Width / 2);
+        Canvas.SetTop(bar, Canvas.GetTop(_hint) + 48);
+    }
+
+    private Border _recBar;
+
+    private void RecordMonitor(bool all)
+    {
+        Int32Rect r;
+        if (all) r = _vs;
+        else
+        {
+            var p = Mouse.GetPosition(this);
+            var m = Native.Monitors().FirstOrDefault(mm => p.X >= (mm.Left - _vs.X) / Sx && p.X < (mm.Right - _vs.X) / Sx && p.Y >= (mm.Top - _vs.Y) / Sy && p.Y < (mm.Bottom - _vs.Y) / Sy)
+                    ?? Native.Monitors().FirstOrDefault(mm => mm.Primary);
+            if (m == null) { Close(); return; }
+            r = new Int32Rect(m.Left, m.Top, m.Right - m.Left, m.Bottom - m.Top);
+        }
+        var cb = _onRegion;
+        Close();
+        cb?.Invoke(r);
     }
 
     private Action<Int32Rect> _onRegion;
@@ -191,6 +266,7 @@ public class CaptureOverlay : Window
         _start = e.GetPosition(this);
         CaptureMouse();
         _hint.Visibility = _cross.Visibility = _crossH.Visibility = Visibility.Collapsed;
+        if (_recBar != null) _recBar.Visibility = Visibility.Collapsed;
     }
 
     private void OnMove(object sender, MouseEventArgs e)
@@ -199,7 +275,9 @@ public class CaptureOverlay : Window
         if (_annotating) { MarkMove(p); return; }
         if (_picker) { UpdateLens(p); return; }
         if (_start == null) { MoveCross(p); return; }
-        ShowSelection(new Rect(_start.Value, p));
+        var sel = new Rect(_start.Value, p);
+        if (sel.Width < 3 && sel.Height < 3) return;          // not a drag yet: no "0 × 0"
+        ShowSelection(sel);
     }
 
     private void ShowSelection(Rect r)
@@ -228,6 +306,7 @@ public class CaptureOverlay : Window
             var m = Native.Monitors().FirstOrDefault(mm => p.X >= (mm.Left - _vs.X) / Sx && p.X < (mm.Right - _vs.X) / Sx && p.Y >= (mm.Top - _vs.Y) / Sy && p.Y < (mm.Bottom - _vs.Y) / Sy);
             if (m == null) { Close(); return; }
             r = new Rect((m.Left - _vs.X) / Sx, (m.Top - _vs.Y) / Sy, (m.Right - m.Left) / Sx, (m.Bottom - m.Top) / Sy);
+            if (_onRegion != null) { RecordMonitor(false); return; }
             ShowSelection(r);
         }
         if (_annotate) { StartMarkup(new Rect(Math.Round(r.X), Math.Round(r.Y), Math.Round(r.Width), Math.Round(r.Height))); return; }

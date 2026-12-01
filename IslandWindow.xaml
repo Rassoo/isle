@@ -395,11 +395,12 @@
                                                         </Button>
                                                         <TextBlock Text="Players" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                                     </DockPanel>
-                                                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                                    <ScrollViewer x:Name="PlayersScroll" VerticalScrollBarVisibility="Auto" PreviewMouseWheel="PlayersPanel_Wheel">
                                                         <ItemsControl x:Name="PlayersList">
                                                             <ItemsControl.ItemTemplate>
                                                                 <DataTemplate>
-                                                                    <Border Tag="{Binding AppId}" MouseLeftButtonUp="PlayerRow_Click" Cursor="Hand" CornerRadius="12" Padding="6,5,4,5" Margin="0,0,0,4">
+                                                                    <!-- one compact line per player: cover · name and song · its own volume · state · hide -->
+                                                                    <Border Tag="{Binding AppId}" MouseLeftButtonUp="PlayerRow_Click" Cursor="Hand" CornerRadius="12" Padding="5,4,4,4" Margin="0,0,0,4">
                                                                         <Border.Style>
                                                                             <Style TargetType="Border">
                                                                                 <Setter Property="Background" Value="{DynamicResource Ink14}"/>
@@ -416,10 +417,11 @@
                                                                                 <ColumnDefinition Width="*"/>
                                                                                 <ColumnDefinition Width="Auto"/>
                                                                                 <ColumnDefinition Width="Auto"/>
+                                                                                <ColumnDefinition Width="Auto"/>
                                                                             </Grid.ColumnDefinitions>
-                                                                            <Grid Width="38" Height="38" Margin="0,0,10,0">
+                                                                            <Grid Width="32" Height="32" Margin="0,0,9,0">
                                                                                 <Border CornerRadius="8" Background="{DynamicResource Ink1A}">
-                                                                                    <TextBlock Text="{Binding Glyph}" FontFamily="{StaticResource IconFont}" FontSize="14" Foreground="{DynamicResource FgDim}"
+                                                                                    <TextBlock Text="{Binding Glyph}" FontFamily="{StaticResource IconFont}" FontSize="13" Foreground="{DynamicResource FgDim}"
                                                                                                HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                                                                 </Border>
                                                                                 <Border CornerRadius="8" Visibility="{Binding CoverVis}">
@@ -428,22 +430,22 @@
                                                                                     </Border.Background>
                                                                                 </Border>
                                                                             </Grid>
-                                                                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                                                                <TextBlock FontSize="12.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis">
+                                                                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,8,0">
+                                                                                <TextBlock FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis">
                                                                                     <Run Text="{Binding Name, Mode=OneWay}"/><Run Text="{Binding Mark, Mode=OneWay}" Foreground="#30D158"/>
                                                                                 </TextBlock>
-                                                                                <TextBlock Text="{Binding Sub}" FontSize="11" Foreground="{DynamicResource FgDim}" TextTrimming="CharacterEllipsis"/>
-                                                                                <!-- this player's own volume (Windows mixer), without touching the others -->
-                                                                                <DockPanel Visibility="{Binding VolumeVis}" Margin="0,3,0,0">
-                                                                                    <TextBlock DockPanel.Dock="Left" Text="&#xE767;" FontFamily="{StaticResource IconFont}" FontSize="10" Foreground="{DynamicResource FgDim}" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                                                                                    <TextBlock DockPanel.Dock="Right" Text="{Binding Volume, StringFormat={}{0:0}}" FontSize="10" Foreground="{DynamicResource FgDim}" Width="22" TextAlignment="Right" VerticalAlignment="Center"/>
-                                                                                    <Slider Style="{StaticResource IsleSlider}" Minimum="0" Maximum="100" Value="{Binding Volume, Mode=TwoWay}" VerticalAlignment="Center"
-                                                                                            MouseLeftButtonUp="PlayerVolume_Handled"/>
-                                                                                </DockPanel>
+                                                                                <TextBlock Text="{Binding Sub}" FontSize="10.5" Foreground="{DynamicResource FgDim}" TextTrimming="CharacterEllipsis"/>
                                                                             </StackPanel>
-                                                                            <TextBlock Grid.Column="2" Text="{Binding State}" FontFamily="{StaticResource IconFont}" FontSize="10"
-                                                                                       Foreground="{Binding StateBrush}" VerticalAlignment="Center" Margin="8,0,4,0"/>
-                                                                            <Button Grid.Column="3" Style="{StaticResource GlyphButton}" FontSize="10" Content="&#xED1A;" VerticalAlignment="Center"
+                                                                            <!-- this player's own volume (Windows mixer); the wheel works here too -->
+                                                                            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Visibility="{Binding VolumeVis}" ToolTip="Volume of this player only">
+                                                                                <TextBlock Text="&#xE767;" FontFamily="{StaticResource IconFont}" FontSize="10" Foreground="{DynamicResource FgDim}" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                                                                <Slider Width="84" Style="{StaticResource IsleSlider}" Minimum="0" Maximum="100" Value="{Binding Volume, Mode=TwoWay}" VerticalAlignment="Center"
+                                                                                        MouseLeftButtonUp="PlayerVolume_Handled"/>
+                                                                                <TextBlock Text="{Binding Volume, StringFormat={}{0:0}}" FontSize="10" Foreground="{DynamicResource FgDim}" Width="22" TextAlignment="Right" VerticalAlignment="Center"/>
+                                                                            </StackPanel>
+                                                                            <TextBlock Grid.Column="3" Text="{Binding State}" FontFamily="{StaticResource IconFont}" FontSize="10"
+                                                                                       Foreground="{Binding StateBrush}" VerticalAlignment="Center" Margin="8,0,2,0"/>
+                                                                            <Button Grid.Column="4" Style="{StaticResource GlyphButton}" FontSize="10" Content="&#xED1A;" VerticalAlignment="Center"
                                                                                     Padding="6,4" Margin="0" Tag="{Binding AppId}" Click="PlayerHide_Click" ToolTip="Never show this player"/>
                                                                         </Grid>
                                                                     </Border>
