@@ -79,8 +79,6 @@ public partial class IslandWindow
     private int _presetMinutes = 45;
     private TimeSpan? _customSpan;
     private IsleTimer _bigTimer;
-    private string _powerArmed;
-    private DateTime _powerArmedAt;
     private DispatcherTimer _wxAnim, _brightDebounce;
     private MonitorBrightness _pendingBright;
     private volatile bool _brightBusy;
@@ -94,7 +92,7 @@ public partial class IslandWindow
 
     private void InitTabs()
     {
-        TextToolsList.ItemsSource = TextTools.All.Select(t => Tuple.Create(t.Key, t.Title)).ToList();
+        TextToolsList.ItemsSource = TextTools.All.Select(t => Tuple.Create(t.Key, L(t.Title))).ToList();
 
         if (_notes.Count == 0) _notes.Add(new Note());
         RefreshNoteTabs();
@@ -256,7 +254,7 @@ public partial class IslandWindow
             _phone.Stop();
             PhoneQrBox.Visibility = Visibility.Collapsed;
             PhoneHint.Visibility = Visibility.Visible;
-            PhoneBtnText.Text = "Connect";
+            PhoneBtnText.Text = L("Connect");
             UpdatePhoneStatus();
             return;
         }
@@ -268,7 +266,7 @@ public partial class IslandWindow
             {
                 _shelf.Add(new ShelfItem { FullPath = path, FromPhone = true, Added = DateTime.Now });
                 SaveShelf();
-                Flash("📱", "From phone · " + System.IO.Path.GetFileName(path), 4);
+                Flash("📱", L("From phone") + " · " + System.IO.Path.GetFileName(path), 4);
             });
             _phone.TextReceived += text => Dispatcher.InvokeAsync(() => SetClipboard(text, "Text from phone · copied"));
             _phone.Seen += () => Dispatcher.InvokeAsync(UpdatePhoneStatus);
@@ -296,7 +294,7 @@ public partial class IslandWindow
         catch { }
         PhoneHint.Visibility = Visibility.Collapsed;
         PhoneQrBox.Visibility = Visibility.Visible;
-        PhoneBtnText.Text = "Disconnect";
+        PhoneBtnText.Text = L("Disconnect");
         UpdatePhoneStatus();
     }
 
@@ -304,7 +302,7 @@ public partial class IslandWindow
     {
         if (_phone?.Running != true)
         {
-            PhoneStatus.Text = "not linked"; PhoneDots.Text = "– –"; PhoneDots.Foreground = FgBrush;
+            PhoneStatus.Text = L("not linked"); PhoneDots.Text = "– –"; PhoneDots.Foreground = FgBrush;
             return;
         }
         bool linked = DateTime.Now - _phone.LastSeen < TimeSpan.FromSeconds(30);
@@ -697,15 +695,15 @@ public partial class IslandWindow
         WxCity.Text = w.City ?? _settings.City;
         if (w.Temp == null)
         {
-            WxTemp.Text = "—"; WxCond.Text = w.Error ?? "Loading…"; WxFeels.Text = WxToday.Text = ""; WxIcon.Source = null;
+            WxTemp.Text = "—"; WxCond.Text = L(w.Error ?? "Loading…"); WxFeels.Text = WxToday.Text = ""; WxIcon.Source = null;
             return;
         }
         WxIcon.Source = WeatherIcons.Get(w.Symbol);
         WxTemp.Text = T(w.Temp.Value);
-        WxCond.Text = w.Summary;
-        WxFeels.Text = w.FeelsLike != null ? "Feels like " + T(w.FeelsLike.Value) : "";
-        WxToday.Text = w.TodayMin != null ? $"Today {T(w.TodayMin.Value)}…{T(w.TodayMax.Value)}" : "";
-        WxOutlook.Text = w.Outlook ?? "";
+        WxCond.Text = L(w.Summary);
+        WxFeels.Text = w.FeelsLike != null ? L("Feels like") + " " + T(w.FeelsLike.Value) : "";
+        WxToday.Text = w.TodayMin != null ? $"{L("Today")} {T(w.TodayMin.Value)}…{T(w.TodayMax.Value)}" : "";
+        WxOutlook.Text = WeatherService.LocalizeOutlook(w.Outlook);
         WxOutlookBox.Visibility = string.IsNullOrEmpty(w.Outlook) ? Visibility.Collapsed : Visibility.Visible;
 
         // card colours + particles
@@ -727,9 +725,9 @@ public partial class IslandWindow
         {
             WxStrip.ItemsSource = w.Hours24.Select((h, i) => new StripItem
             {
-                Label = i == 0 ? "Now" : h.Time.ToString(Use12h ? "h tt" : "HH:mm"),
+                Label = i == 0 ? L("Now") : h.Time.ToString(Use12h ? "h tt" : "HH:mm"),
                 Icon = h.Icon, Img = WeatherIcons.Get(h.Symbol), Hi = T(h.Temp), Lo = "",
-                Precip = h.Precip >= 0.1 ? $"{h.Precip:0.#} mm" : "",
+                Precip = h.Precip >= 0.1 ? $"{h.Precip:0.#} {L("mm")}" : "",
                 Weight = i == 0 ? FontWeights.SemiBold : FontWeights.Normal,
                 LabelBrush = i == 0 ? FgBrush : DimBrush
             }).ToList();
@@ -738,9 +736,9 @@ public partial class IslandWindow
         {
             WxStrip.ItemsSource = w.Days.Select((d, i) => new StripItem
             {
-                Label = i == 0 ? "Today" : d.Date.ToString("ddd"),
+                Label = i == 0 ? L("Today") : Loc.Culture.TextInfo.ToTitleCase(d.Date.ToString("ddd", Loc.Culture)),
                 Icon = d.Icon, Img = WeatherIcons.Get(d.Symbol), Hi = T(d.Max) + " ", Lo = T(d.Min),
-                Precip = d.Precip >= 0.1 ? $"{d.Precip:0.#} mm" : "",
+                Precip = d.Precip >= 0.1 ? $"{d.Precip:0.#} {L("mm")}" : "",
                 Weight = i == 0 ? FontWeights.SemiBold : FontWeights.Normal,
                 LabelBrush = i == 0 ? FgBrush : DimBrush
             }).ToList();
@@ -750,8 +748,8 @@ public partial class IslandWindow
         if (w.WindMs != null)
         {
             WindSpeed.Text = f ? $"{Math.Round(w.WindMs.Value * 2.237)}" : $"{Math.Round(w.WindMs.Value)}";
-            WindUnit.Text = f ? " mph" : " m/s";
-            WindDir.Text = w.WindFrom != null ? WeatherService.Compass(w.WindFrom.Value) : "";
+            WindUnit.Text = " " + L(f ? "mph" : "m/s");
+            WindDir.Text = w.WindFrom != null ? L(WeatherService.Compass(w.WindFrom.Value)) : "";
             WindArrow.Angle = (w.WindFrom ?? 0) + 180;
         }
 
@@ -761,7 +759,7 @@ public partial class IslandWindow
             HumText.Text = $"{Math.Round(w.Humidity.Value)}%";
             HumScale.ScaleX = Math.Clamp(w.Humidity.Value / 100, 0, 1);
         }
-        DewText.Text = w.DewPoint != null ? "Dew point " + T(w.DewPoint.Value) : "";
+        DewText.Text = w.DewPoint != null ? L("Dew point") + " " + T(w.DewPoint.Value) : "";
 
         // pressure
         if (w.Pressure != null)
@@ -779,7 +777,7 @@ public partial class IslandWindow
             }
             g.Freeze();
             PressArc.Data = g;
-            PressTrend.Text = w.PressureTrend > 0 ? "↑ rising" : w.PressureTrend < 0 ? "↓ falling" : "→ steady";
+            PressTrend.Text = w.PressureTrend > 0 ? "↑ " + L("rising") : w.PressureTrend < 0 ? "↓ " + L("falling") : "→ " + L("steady");
         }
 
         // sun
@@ -796,14 +794,15 @@ public partial class IslandWindow
 
         // precipitation
         PrecipVal.Text = w.PrecipToday < 0.05 ? "0" : w.PrecipToday.ToString("0.#");
+        PrecipUnit.Text = " " + L("mm today");
         PrecipDots.ItemsSource = w.PrecipHoursToday.Select(p => 2 + Math.Min(12, p * 8)).ToList();
 
         // UV
         double uv = w.Uv ?? 0;
         UvVal.Text = $"{Math.Round(uv)}";
-        UvLevel.Text = uv < 3 ? "  low" : uv < 6 ? "  moderate" : uv < 8 ? "  high" : uv < 11 ? "  very high" : "  extreme";
+        UvLevel.Text = "  " + L(uv < 3 ? "low" : uv < 6 ? "moderate" : uv < 8 ? "high" : uv < 11 ? "very high" : "extreme");
         Canvas.SetLeft(UvDot, Math.Clamp(uv / 11, 0, 1) * Math.Max(0, UvTrack.ActualWidth - 10));
-        UvTomorrow.Text = w.UvTomorrowMax != null ? $"Tomorrow up to {Math.Round(w.UvTomorrowMax.Value)}" : "";
+        UvTomorrow.Text = w.UvTomorrowMax != null ? string.Format(L("Tomorrow up to {0}"), Math.Round(w.UvTomorrowMax.Value)) : "";
     }
 
     private void BuildParticles(string kind)
@@ -847,15 +846,15 @@ public partial class IslandWindow
         var (kind, up) = _sys.Network();
         NetTitle.Text = kind;
         NetIcon.Text = kind == "Wi-Fi" ? "" : "";
-        NetState.Text = up ? "On" : "Off";
+        NetState.Text = L(up ? "On" : "Off");
         NetIconBg.Background = up ? AccentOn : TileOff;
 
         bool dark = SystemControl.DarkTheme;
-        ThemeState.Text = dark ? "On" : "Off";
+        ThemeState.Text = L(dark ? "On" : "Off");
         ThemeIconBg.Background = dark ? AccentOn : TileOff;
 
         var bt = await _sys.RadioOn(RadioKind.Bluetooth);
-        BtState.Text = bt == null ? "Not available" : bt.Value ? "On" : "Off";
+        BtState.Text = L(bt == null ? "Not available" : bt.Value ? "On" : "Off");
         BtIconBg.Background = bt == true ? AccentOn : TileOff;
 
         var mons = await Task.Run(() => _sys.Monitors());
@@ -1109,11 +1108,11 @@ public partial class IslandWindow
         BtList.ItemsSource = null;
         var on = await _sys.RadioOn(RadioKind.Bluetooth);
         if (on != true) { BtEmpty.Text = on == null ? "No Bluetooth adapter" : "Bluetooth is off"; BtEmpty.Visibility = Visibility.Visible; return; }
-        BtEmpty.Text = "Looking for devices…";
+        BtEmpty.Text = L("Looking for devices…");
         BtEmpty.Visibility = Visibility.Visible;
         var list = await _sys.BluetoothDevices();
         BtList.ItemsSource = list;
-        BtEmpty.Text = "No paired devices";
+        BtEmpty.Text = L("No paired devices");
         BtEmpty.Visibility = list.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 

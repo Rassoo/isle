@@ -196,7 +196,28 @@ public class MediaService
         catch { Duration = TimeSpan.Zero; }
     }
 
+    private readonly SemaphoreSlim _refreshGate = new(1, 1);
+    private int _refreshAgain;
+
+    /// <summary>
+    /// One refresh at a time: Windows fires the "changed" events on background threads, often several at once,
+    /// and the 2-second check runs too. Extra calls while one is running collapse into a single re-run.
+    /// </summary>
     public async Task RefreshAsync()
+    {
+        if (!await _refreshGate.WaitAsync(0)) { Interlocked.Exchange(ref _refreshAgain, 1); return; }
+        try
+        {
+            do
+            {
+                Interlocked.Exchange(ref _refreshAgain, 0);
+                await RefreshCoreAsync();
+            } while (Interlocked.Exchange(ref _refreshAgain, 0) == 1);
+        }
+        finally { _refreshGate.Release(); }
+    }
+
+    private async Task RefreshCoreAsync()
     {
         var s = _session;
         try

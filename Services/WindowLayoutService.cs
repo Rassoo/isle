@@ -123,13 +123,42 @@ public sealed class WindowLayoutService
         int x = ax + (int)Math.Round(r.X * aw), y = ay + (int)Math.Round(r.Y * ah);
         int w = (int)Math.Round(r.W * aw), hgt = (int)Math.Round(r.H * ah);
         if (IsZoomed(h)) ShowWindow(h, 9 /*SW_RESTORE*/);
-        // windows have an invisible resize border: grow the rectangle so the visible frame fits the zone exactly
+        const uint flags = 0x0004 /*NOZORDER*/ | 0x0010 /*NOACTIVATE*/;
+
+        // 1. move it onto the target monitor first: if that monitor has another scaling (125 % vs 100 %),
+        //    the app resizes itself for it, and setting the size before that would be undone
+        SetWindowPos(h, IntPtr.Zero, x, y, 0, 0, flags | 0x0001 /*NOSIZE*/);
+        Thread.Sleep(120);
+
+        // 2. now the exact size, then check and correct once more (Electron apps like Spotify and Discord settle late)
+        bool ok = false;
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            var (fx, fy, fw, fh) = WithFrame(h, x, y, w, hgt);
+            ok = SetWindowPos(h, IntPtr.Zero, fx, fy, fw, fh, flags);
+            Thread.Sleep(attempt == 0 ? 150 : 250);
+            if (VisibleRect(h, out var vr) && Math.Abs(vr.L - x) <= 2 && Math.Abs(vr.T - y) <= 2 && Math.Abs(vr.R - (x + w)) <= 2 && Math.Abs(vr.B - (y + hgt)) <= 2)
+                break;
+        }
+        return ok;
+    }
+
+    /// <summary>Windows have an invisible resize border: grow the rectangle so the visible frame fits exactly.</summary>
+    private static (int X, int Y, int W, int H) WithFrame(IntPtr h, int x, int y, int w, int hgt)
+    {
         if (GetWindowRect(h, out var wr) && DwmGetWindowAttribute(h, 9 /*EXTENDED_FRAME_BOUNDS*/, out RECT fr, Marshal.SizeOf<RECT>()) == 0)
         {
             int l = fr.L - wr.L, t = fr.T - wr.T, rr = wr.R - fr.R, b = wr.B - fr.B;
-            x -= l; y -= t; w += l + rr; hgt += t + b;
+            if (l is >= 0 and < 20 && t is >= 0 and < 20 && rr is >= 0 and < 20 && b is >= 0 and < 20)
+                return (x - l, y - t, w + l + rr, hgt + t + b);
         }
-        return SetWindowPos(h, IntPtr.Zero, x, y, w, hgt, 0x0004 /*NOZORDER*/ | 0x0010 /*NOACTIVATE*/);
+        return (x, y, w, hgt);
+    }
+
+    private static bool VisibleRect(IntPtr h, out RECT r)
+    {
+        if (DwmGetWindowAttribute(h, 9, out r, Marshal.SizeOf<RECT>()) == 0) return true;
+        return GetWindowRect(h, out r);
     }
 
     /// <summary>Rules from where the open windows are right now ("remember my layout").</summary>

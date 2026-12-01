@@ -212,7 +212,7 @@ public class Note
         get
         {
             var first = (Text ?? "").Split('\n').FirstOrDefault(l => l.Trim().Length > 0)?.Trim() ?? "";
-            if (first.Length == 0) return "Note";
+            if (first.Length == 0) return Isle.Core.Loc.T("Note");
             return first.Length > 18 ? first[..18] + "…" : first;
         }
     }

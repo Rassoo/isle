@@ -127,7 +127,7 @@ public static class TextTools
         int noSpace = t.Count(c => !char.IsWhiteSpace(c));
         int words = Regex.Matches(t, @"[\p{L}\p{N}][\p{L}\p{N}'’\-]*").Count;
         int lines = t.Length == 0 ? 0 : t.Replace("\r", "").Split('\n').Length;
-        return $"{chars} chars · {noSpace} without spaces · {words} words · {lines} lines";
+        return string.Format(Isle.Core.Loc.T("{0} chars · {1} without spaces · {2} words · {3} lines"), chars, noSpace, words, lines);
     }
 }
 

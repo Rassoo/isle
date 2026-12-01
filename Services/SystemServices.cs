@@ -209,7 +209,16 @@ public class DownloadsService : IDisposable
         return _steamLibs = libs.Distinct(StringComparer.OrdinalIgnoreCase).Where(Directory.Exists).ToList();
     }
 
+    private int _steamBusy;
+
     private void PollSteam()
+    {
+        // the timer doesn't wait for a slow disk: skip a tick instead of running twice at once
+        if (Interlocked.Exchange(ref _steamBusy, 1) == 1) return;
+        try { PollSteamCore(); } finally { Interlocked.Exchange(ref _steamBusy, 0); }
+    }
+
+    private void PollSteamCore()
     {
         SteamDownload best = null;
         try
@@ -225,7 +234,7 @@ public class DownloadsService : IDisposable
                     long.TryParse(V("BytesDownloaded"), out var done);
                     int.TryParse(V("StateFlags"), out var flags);
                     var name = V("name");
-                    bool running = (flags & 1024) != 0 || (flags & 2) != 0;      // update running / required
+                    bool running = (flags & 1024) != 0;      // "update running" (queued or paused games don't count)
                     if (total > 0 && done < total && running)
                     {
                         if (best == null || done > 0) best = new SteamDownload { Name = name, Done = done, Total = total };

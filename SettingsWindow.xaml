@@ -1,7 +1,7 @@
 <Window x:Class="Isle.SettingsWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Isle — Settings" Width="920" Height="700" MinWidth="760" MinHeight="480"
+        Title="Isle — Settings" Width="920" Height="760" MinWidth="760" MinHeight="480"
         WindowStartupLocation="CenterScreen" Background="#141416" Icon="/Assets/isle.ico"
         Foreground="{StaticResource Fg}" FontFamily="{StaticResource UiFont}"
         PreviewKeyDown="Window_PreviewKeyDown">
@@ -13,11 +13,11 @@
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Focusable" Value="False"/>
             <Setter Property="GroupName" Value="Nav"/>
-            <Setter Property="Margin" Value="0,1"/>
+            <Setter Property="Margin" Value="0,0"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
-                        <Border x:Name="B" Background="Transparent" CornerRadius="8" Padding="10,8">
+                        <Border x:Name="B" Background="Transparent" CornerRadius="8" Padding="10,5">
                             <ContentPresenter/>
                         </Border>
                         <ControlTemplate.Triggers>

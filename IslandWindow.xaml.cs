@@ -615,7 +615,9 @@ public partial class IslandWindow : Window
         if (tab != null) SelectTab(tab);
         if (_expanded) return;
         _expanded = true;
-        Height = 480 * Math.Clamp(_settings.Scale, 0.7, 1.6);
+        // tall enough for the tallest tab (calendar 470, Control with batteries 446) so nothing gets cut at the bottom
+        Height = 540 * Math.Clamp(_settings.Scale, 0.7, 1.6);
+        if (TabWeather.IsChecked == true) _wxAnim?.Start();
         Pill.Visibility = Visibility.Visible;
 
         Compact.Visibility = Visibility.Collapsed;
@@ -639,6 +641,7 @@ public partial class IslandWindow : Window
         if (!_expanded) return;
         _expanded = false;
         DisarmPower();
+        _wxAnim?.Stop();             // the weather particles don't need to run behind a closed island
         PlayersPanel.Visibility = Visibility.Collapsed;
         OutputPanel.Visibility = Visibility.Collapsed;
         MixerPanel.Visibility = Visibility.Collapsed;
@@ -791,7 +794,8 @@ public partial class IslandWindow : Window
         if (_secs % 30 == 0 && _sticky.FirstOrDefault() is { } ring && ring.Rings < 3) { ring.Rings++; SystemSounds.Asterisk.Play(); }
         if (_secs % 3 == 0) _switcher?.KeepOnTop();
         if (_secs % 5 == 0) Native.HideFromCapture(_hwnd, _settings.HideFromCapture);
-        if (_secs % 2 == 0) _ = _media.PollAsync();   // keep it as set, whatever re-created the window
+        if (_secs % 2 == 0) _ = _media.PollAsync();
+        if (_secs % 4 == 0) _spectrum.FollowDefaultDevice();   // keep it as set, whatever re-created the window
 
         // watchdog: something (a screen recorder, a remote-control session, Explorer restarting) hid our window
         if (!IsVisible) Show();
@@ -827,7 +831,7 @@ public partial class IslandWindow : Window
     /// <summary>Island-style card: coloured round icon, bold title and a dim second line.</summary>
     /// <param name="kind">ok | error | info | warn</param>
     private void Alert(string kind, string title, string sub, int seconds, string openPath = null) =>
-        ShowCard(new AlertData { Kind = kind, Title = title, Sub = sub, OpenPath = openPath }, seconds);
+        ShowCard(new AlertData { Kind = kind, Title = L(title), Sub = L(sub), OpenPath = openPath }, seconds);
 
     private void ShowCard(AlertData a, int seconds = 5)
     {
@@ -1984,7 +1988,7 @@ public partial class IslandWindow : Window
                     _shelf.Add(new ShelfItem { FullPath = p });
             SaveShelf();
             Expand("Shelf");
-            Flash("📥", paths.Length == 1 ? "Added to shelf" : $"{paths.Length} items added to shelf", 2);
+            Flash("📥", paths.Length == 1 ? L("Added to shelf") : string.Format(L("{0} items added to shelf"), paths.Length), 2);
         }
     }
 
@@ -2094,6 +2098,13 @@ public partial class IslandWindow : Window
         UpdateMedia();
         HeaderClock.Text = HeaderTime();
         UpdateCompact();
+        // texts built in code follow the new language too
+        TextToolsList.ItemsSource = TextTools.All.Select(t => Tuple.Create(t.Key, L(t.Title))).ToList();
+        UpdateTextStats();
+        UpdateWeatherTab();
+        RefreshControl();
+        RefreshFocusTile();
+        RenderCalendar();
     }
 
     /// <summary>Applies every setting to the running island.</summary>
@@ -2262,11 +2273,11 @@ public partial class IslandWindow : Window
         if (b != null && _settings.BatteryCards != "Never")
         {
             if (_settings.BatteryCards == "Always" && _lastCharging != null && b.Value.Charging != _lastCharging)
-                Flash(b.Value.Charging ? "⚡" : "🔋", (b.Value.Charging ? "Charging · " : "On battery · ") + b.Value.Percent + "%", 3);
+                Flash(b.Value.Charging ? "⚡" : "🔋", L(b.Value.Charging ? "Charging" : "On battery") + " · " + b.Value.Percent + "%", 3);
             if (!b.Value.Charging && b.Value.Percent <= _settings.LowBattery && !_lowBatteryWarned)
             {
                 _lowBatteryWarned = true;
-                Flash("🪫", $"Battery low · {b.Value.Percent}%", 6);
+                Flash("🪫", string.Format(L("Battery low · {0}%"), b.Value.Percent), 6);
             }
             if (b.Value.Charging || b.Value.Percent > _settings.LowBattery + 3) _lowBatteryWarned = false;
             _lastCharging = b.Value.Charging;
@@ -2279,7 +2290,7 @@ public partial class IslandWindow : Window
             {
                 _rainWarnedFor = key;
                 Flash(_weather.PrecipSoon == "Snow" ? "❄" : "☔",
-                      $"{_weather.PrecipSoon} expected around {_weather.PrecipAt.ToString(Use12h ? "h tt" : "HH:mm")}", 8);
+                      string.Format(L("{0} expected around {1}"), L(_weather.PrecipSoon), _weather.PrecipAt.ToString(Use12h ? "h tt" : "HH:mm")), 8);
             }
         }
     }

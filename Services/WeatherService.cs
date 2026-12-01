@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+using Isle.Core;
 using System.Globalization;
 using System.Text.Json;
 
@@ -318,6 +320,27 @@ public class WeatherService
         var v = Math.Round(fahrenheit ? t * 9 / 5 + 32 : t);
         if (v == 0) v = 0; // no "-0"
         return (v < 0 ? "−" + (-v) : v.ToString(CultureInfo.InvariantCulture)) + "°";
+    }
+
+    /// <summary>"Rain from 15:00, down to 2° at night" → in the island's language.</summary>
+    public static string LocalizeOutlook(string s)
+    {
+        if (string.IsNullOrEmpty(s) || Loc.Lang == "en") return s ?? "";
+        string Kind(string k) => Loc.T(k);
+        var parts = s.Split(", ");
+        for (int i = 0; i < parts.Length; i++)
+        {
+            var p = parts[i];
+            Match m;
+            if ((m = Regex.Match(p, @"^(Rain|Snow|Sleet|Thunderstorm) all day$")).Success) p = string.Format(Loc.T("{0} all day"), Kind(m.Groups[1].Value));
+            else if ((m = Regex.Match(p, @"^(Rain|Snow|Sleet|Thunderstorm) ends by (.+)$")).Success) p = string.Format(Loc.T("{0} ends by {1}"), Kind(m.Groups[1].Value), m.Groups[2].Value);
+            else if ((m = Regex.Match(p, @"^(Rain|Snow|Sleet|Thunderstorm) from (.+)$")).Success) p = string.Format(Loc.T("{0} from {1}"), Kind(m.Groups[1].Value), m.Groups[2].Value);
+            else if ((m = Regex.Match(p, @"^down to (.+) at night$")).Success) p = string.Format(Loc.T("down to {0} at night"), m.Groups[1].Value);
+            else if ((m = Regex.Match(p, @"^up to (.+) today$")).Success) p = string.Format(Loc.T("up to {0} today"), m.Groups[1].Value);
+            else p = Loc.T(p);
+            parts[i] = p;
+        }
+        return string.Join(", ", parts);
     }
 
     public static string Compass(double deg)

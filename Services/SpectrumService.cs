@@ -29,16 +29,39 @@ public sealed class SpectrumService : IDisposable
 
     public bool Running => _cap != null;
 
+    private string _deviceId;
+    private volatile bool _died;
+
     public void Start()
     {
         if (_cap != null) return;
         try
         {
+            _deviceId = DefaultId();
+            _died = false;
             _cap = new WasapiLoopbackCapture();
             _cap.DataAvailable += OnData;
+            _cap.RecordingStopped += (_, _) => _died = true;     // device unplugged / changed
             _cap.StartRecording();
         }
         catch { _cap = null; }
+    }
+
+    private static string DefaultId()
+    {
+        try
+        {
+            using var en = new NAudio.CoreAudioApi.MMDeviceEnumerator();
+            return en.GetDefaultAudioEndpoint(NAudio.CoreAudioApi.DataFlow.Render, NAudio.CoreAudioApi.Role.Multimedia).ID;
+        }
+        catch { return null; }
+    }
+
+    /// <summary>Call every few seconds: follows a switch between speakers and headphones (otherwise the waves would freeze).</summary>
+    public void FollowDefaultDevice()
+    {
+        if (_cap == null) return;
+        if (_died || DefaultId() != _deviceId) { Stop(); Start(); }
     }
 
     public void Stop()

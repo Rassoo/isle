@@ -1207,7 +1207,7 @@
                                                 </DataTemplate>
                                             </ItemsControl.ItemTemplate>
                                         </ItemsControl>
-                                        <TextBlock VerticalAlignment="Center"><Run x:Name="PrecipVal" FontSize="20" FontWeight="SemiBold"/><Run Text=" mm today" FontSize="11"/></TextBlock>
+                                        <TextBlock VerticalAlignment="Center"><Run x:Name="PrecipVal" FontSize="20" FontWeight="SemiBold"/><Run x:Name="PrecipUnit" Text=" mm today" FontSize="11"/></TextBlock>
                                     </DockPanel>
                                 </Border>
 

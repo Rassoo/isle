@@ -20,8 +20,23 @@ public partial class IslandWindow
     public WindowLayoutService Layouts => _layouts;
 
     /// <summary>Puts every app with a rule where it belongs, now.</summary>
-    public int ArrangeWindows() => _layouts.Arrange(_settings.WindowRules, onlyNew: false);
-    private readonly HashSet<string> _calFired = new();
+    public void ArrangeWindows() => RunArrange(onlyNew: false);
+
+    private int _arranging;
+
+    /// <summary>Placing waits a moment for apps to settle, so it runs off the UI thread (the island never stutters).</summary>
+    private void RunArrange(bool onlyNew)
+    {
+        if (Interlocked.Exchange(ref _arranging, 1) == 1) return;
+        var rules = _settings.WindowRules.ToList();
+        Task.Run(() =>
+        {
+            try { _layouts.Arrange(rules, onlyNew); }
+            catch { }
+            finally { Interlocked.Exchange(ref _arranging, 0); }
+        });
+    }
+    private readonly Dictionary<string, DateTime> _calFired = new();   // card key → event start (old ones are dropped)
     private readonly HashSet<string> _lowWarned = new();
     private HashSet<string> _knownDevices;
     private DateTime _calDay = DateTime.Today;
@@ -46,7 +61,7 @@ public partial class IslandWindow
         if (secs % (6 * 3600) == 0 && secs > 0) _ = CheckUpdatesAsync(false);
         CalendarCards();
         if (secs % 2 == 0 && _settings.AutoArrange && _settings.WindowRules.Count > 0)
-            try { _layouts.Arrange(_settings.WindowRules, onlyNew: true); } catch { }
+            RunArrange(onlyNew: true);
         FocusTick();
         if (TabCalendar.IsChecked == true && _expanded && secs % 30 == 0) RenderCalendar();
     }
@@ -60,6 +75,8 @@ public partial class IslandWindow
     private void CalendarCards()
     {
         var now = DateTime.Now;
+        if (_calFired.Count > 200)
+            foreach (var k in _calFired.Where(kv => kv.Value < now.AddHours(-2)).Select(kv => kv.Key).ToList()) _calFired.Remove(k);
         foreach (var e in _calendar.Events)
         {
             int lead = e.Reminder ?? _settings.CalendarLead;
@@ -67,8 +84,8 @@ public partial class IslandWindow
             if (e.AllDay || e.Start < now.AddMinutes(-2) || e.Start > now.AddMinutes(lead)) continue;
             bool starting = e.Start <= now.AddSeconds(30);
             var key = e.Key + (starting ? "|now" : "|soon");
-            if (!_calFired.Add(key)) continue;
-            if (!starting && _calFired.Contains(e.Key + "|now")) continue;
+            if (!_calFired.TryAdd(key, e.Start)) continue;
+            if (!starting && _calFired.ContainsKey(e.Key + "|now")) continue;
             int mins = (int)Math.Ceiling((e.Start - now).TotalMinutes);
             var card = new AlertData
             {

@@ -87,7 +87,7 @@ public partial class SettingsWindow : Window
             {
                 lastGroup = grp;
                 Nav.Children.Add(new TextBlock { Text = L(grp).ToUpperInvariant(), Tag = "caption:" + grp, FontSize = 10.5, FontWeight = FontWeights.SemiBold,
-                                                 Foreground = Dim, Margin = new Thickness(12, Nav.Children.Count == 0 ? 2 : 14, 0, 4) });
+                                                 Foreground = Dim, Margin = new Thickness(12, Nav.Children.Count == 0 ? 0 : 10, 0, 3) });
             }
             var rb = new RadioButton { Style = (Style)FindResource("NavButton"), Tag = key, IsChecked = key == _section };
             var sp = new StackPanel { Orientation = Orientation.Horizontal };
@@ -281,6 +281,30 @@ public partial class SettingsWindow : Window
             FontSize = multiline ? 12 : 13,
             ToolTip = placeholder
         };
+        if (!string.IsNullOrEmpty(placeholder))
+        {
+            // grey hint text inside the box while it's empty (not just a tooltip)
+            // a big box with the field colour, so the brush fills the whole field and the hint sits where text would
+            var box = new Border
+            {
+                Background = Field, Width = 2400, Height = multiline ? 400 : 60, Padding = new Thickness(10, multiline ? 8 : 0, 0, 0),
+                Child = new TextBlock { Text = L(placeholder), FontSize = tb.FontSize, FontFamily = tb.FontFamily,
+                                        VerticalAlignment = multiline ? VerticalAlignment.Top : VerticalAlignment.Center,
+                                        Foreground = new SolidColorBrush(Color.FromArgb(0x66, 0xFF, 0xFF, 0xFF)) }
+            };
+            box.Measure(new Size(box.Width, box.Height));      // not in the window, so lay it out by hand
+            box.Arrange(new Rect(0, 0, box.Width, box.Height));
+            var hint = new VisualBrush
+            {
+                Stretch = Stretch.None, AlignmentX = AlignmentX.Left, AlignmentY = multiline ? AlignmentY.Top : AlignmentY.Center,
+                Visual = box
+            };
+            void Paint() => tb.Background = tb.Text.Length == 0 && !tb.IsKeyboardFocused ? hint : Field;
+            tb.TextChanged += (_, _) => Paint();
+            tb.GotKeyboardFocus += (_, _) => Paint();
+            tb.LostKeyboardFocus += (_, _) => Paint();
+            Paint();
+        }
         return tb;
     }
 
