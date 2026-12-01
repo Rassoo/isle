@@ -883,5 +883,17 @@ public static partial class Loc
         ["Messages and calls from apps, and the small cards the pill shows when something happens."] = ("Сообщения и звонки из приложений и маленькие карточки, которые показывает пилюля.", "Повідомлення та дзвінки з програм і маленькі картки, які показує пігулка.", "Messages et appels des applis, et les petites cartes que montre la pilule."),
         ["Screenshots & recording"] = ("Скриншоты и запись", "Знімки та запис", "Captures et enregistrement"),
         ["Ctrl+Alt+S — an area, Ctrl+Alt+R — recording. Shortcuts can be changed in Hotkeys."] = ("Ctrl+Alt+S — область, Ctrl+Alt+R — запись. Сочетания меняются в «Горячих клавишах».", "Ctrl+Alt+S — область, Ctrl+Alt+R — запис. Комбінації змінюються в «Гарячих клавішах».", "Ctrl+Alt+S — une zone, Ctrl+Alt+R — enregistrement. Raccourcis modifiables dans Raccourcis."),
+        ["How it looks"] = ("Как выглядит", "Як виглядає", "Apparence"),
+        ["Device icon and %, a battery that empties, both, or just the icon coloured by its charge"] = ("Значок устройства и %, батарейка, которая пустеет, оба или только значок цвета заряда", "Значок пристрою і %, батарейка, що порожніє, обидва або лише значок кольору заряду", "Icône et %, une pile qui se vide, les deux, ou seulement l’icône colorée selon la charge"),
+        ["Icon %"] = ("Значок %", "Значок %", "Icône %"),
+        ["Battery %"] = ("Батарейка %", "Батарейка %", "Pile %"),
+        ["Icon + battery"] = ("Значок + батарейка", "Значок + батарейка", "Icône + pile"),
+        ["Also for other screenshot apps"] = ("И для других программ скриншотов", "І для інших програм скриншотів", "Aussi pour les autres apps de capture"),
+        ["Print Screen, Win+Shift+S, Snipping Tool, Lightshot, ShareX, Greenshot and others"] = ("Print Screen, Win+Shift+S, Ножницы, Lightshot, ShareX, Greenshot и другие", "Print Screen, Win+Shift+S, Ножиці, Lightshot, ShareX, Greenshot та інші", "Impr. écran, Win+Maj+S, Outil Capture, Lightshot, ShareX, Greenshot et d’autres"),
+        ["Nothing planned yet. Type a plan above and press Enter."] = ("Пока ничего не запланировано. Напишите план сверху и нажмите Enter.", "Поки нічого не заплановано. Напишіть план угорі й натисніть Enter.", "Rien de prévu. Tapez un projet en haut et appuyez sur Entrée."),
+        ["Connect calendar"] = ("Подключить календарь", "Підключити календар", "Connecter un agenda"),
+        ["Google, Outlook, iCloud or any calendar link"] = ("Google, Outlook, iCloud или любая ссылка на календарь", "Google, Outlook, iCloud або будь-яке посилання на календар", "Google, Outlook, iCloud ou tout lien d’agenda"),
+        ["Notes (Shift+Enter for a new line)"] = ("Заметки (Shift+Enter — новая строка)", "Нотатки (Shift+Enter — новий рядок)", "Notes (Maj+Entrée pour une nouvelle ligne)"),
+        ["Enter saves · Esc closes"] = ("Enter — сохранить · Esc — закрыть", "Enter — зберегти · Esc — закрити", "Entrée enregistre · Échap ferme"),
     };
 }

@@ -732,6 +732,46 @@ public partial class IslandWindow : Window
         catch { }
     }
 
+    private System.Windows.Media.Effects.Effect _restShadow;
+
+    private static readonly Geometry MouseShape = Geometry.Parse("M5,0.6 C7.4,0.6 9.4,2.6 9.4,5 L9.4,10 C9.4,12.4 7.4,14.4 5,14.4 C2.6,14.4 0.6,12.4 0.6,10 L0.6,5 C0.6,2.6 2.6,0.6 5,0.6 Z M5,2.6 L5,5.4");
+
+    /// <summary>The device's battery next to the clock, drawn the way chosen in Settings.</summary>
+    private IEnumerable<Inline> BatteryInlines(Isle.Services.DeviceBattery pad, Brush fg)
+    {
+        var red = new SolidColorBrush(Color.FromRgb(0xFF, 0x45, 0x3A));
+        var green = new SolidColorBrush(Color.FromRgb(0x34, 0xC7, 0x59));
+        bool low = pad.Percent is <= 15 && !pad.Charging;
+        string style = _settings.BatteryPillStyle;
+        Brush iconFg = style == "only" ? (pad.Charging ? green : low ? red : pad.Percent is <= 35 ? new SolidColorBrush(Color.FromRgb(0xFF, 0xCC, 0x00)) : fg)
+                                       : low ? red : fg;
+        Inline Icon()
+        {
+            if (pad.Kind == "mouse")       // a drawn mouse: the font's one looked like a blob at this size
+                return new InlineUIContainer(new System.Windows.Shapes.Path
+                {
+                    Data = MouseShape, Stroke = iconFg, StrokeThickness = 1.3, Stretch = Stretch.Uniform, Height = 11.5, Width = 8,
+                    StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, Margin = new Thickness(0, 0, 0, -1)
+                }) { BaselineAlignment = BaselineAlignment.Center };
+            return new Run(pad.Glyph) { FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 12.5, BaselineAlignment = BaselineAlignment.Center, Foreground = iconFg };
+        }
+        Run Battery()
+        {
+            int lvl = Math.Clamp((int)Math.Round((pad.Percent ?? 100) / 10.0), 0, 10);
+            char g = (char)((pad.Charging ? 0xEBAB : 0xE850) + lvl);
+            return new Run(g.ToString()) { FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 13.5, BaselineAlignment = BaselineAlignment.Center,
+                                           Foreground = low ? red : pad.Charging ? green : fg };
+        }
+        string pct = pad.Percent is { } p ? " " + p + "%" : "";
+        switch (style)
+        {
+            case "battery": yield return Battery(); yield return new Run(pct); break;
+            case "both": yield return Icon(); yield return new Run(" "); yield return Battery(); break;
+            case "only": yield return Icon(); break;
+            default: yield return Icon(); yield return new Run(" " + pad.Text); break;
+        }
+    }
+
     private void AnimateSize(double w, double h, double ms)
     {
         IEasingFunction ease = _settings.PanelAnimation == "Springy"
@@ -739,7 +779,13 @@ public partial class IslandWindow : Window
             : new QuinticEase { EasingMode = EasingMode.EaseOut };   // smooth, no overshoot (no wobble on open)
         ms *= _settings.PanelAnimation switch { "Fast" => 0.55, "Off" => 0.01, _ => 1.0 };
         var dur = TimeSpan.FromMilliseconds(Math.Max(1, ms));
-        Pill.BeginAnimation(WidthProperty, new DoubleAnimation(w, dur) { EasingFunction = ease });
+        // the soft shadow is redrawn on every frame of a size change — with the processor drawing that's most of the
+        // cost of opening the island. It sits out the animation and comes back at the end.
+        bool big = Math.Abs(h - Pill.ActualHeight) > 60 || Math.Abs(w - Pill.ActualWidth) > 120;
+        if (big && NotchShape.Effect != null) { _restShadow = NotchShape.Effect; NotchShape.Effect = null; }
+        var wa = new DoubleAnimation(w, dur) { EasingFunction = ease };
+        wa.Completed += (_, _) => { if (_restShadow != null && NotchShape.Effect == null) NotchShape.Effect = _restShadow; _restShadow = null; };
+        Pill.BeginAnimation(WidthProperty, wa);
         Pill.BeginAnimation(HeightProperty, new DoubleAnimation(h, dur) { EasingFunction = ease });
     }
 
@@ -831,16 +877,22 @@ public partial class IslandWindow : Window
         // another app may have released a shortcut we wanted (e.g. the original Island was closed)
         if (_secs % 10 == 0 && _settings.Hotkeys.Any(kv => !string.IsNullOrEmpty(kv.Value) && !HotkeyWorks(kv.Key)))
             RegisterHotkeys();
-        if (_secs % 3 == 0 && !_expanded) Native.KeepOnTop(_hwnd);
+        // while a screenshot / recording overlay is up, leave the window order alone: re-stacking every few seconds
+        // made the frozen screen redraw (a short freeze each time)
+        bool overlay = CaptureOverlay.IsOpen || DrawOverlay.IsOpen;
+        if (_secs % 3 == 0 && !_expanded && !overlay) Native.KeepOnTop(_hwnd);
         if (_secs % 30 == 0 && _sticky.FirstOrDefault() is { } ring && ring.Rings < 3) { ring.Rings++; SystemSounds.Asterisk.Play(); }
-        if (_secs % 3 == 0) _switcher?.KeepOnTop();
+        if (_secs % 3 == 0 && !overlay) _switcher?.KeepOnTop();
+        _switcher?.CheckFullscreen(_settings.HideOnFullscreen);
         if (_secs % 5 == 0) Native.HideFromCapture(_hwnd, _settings.HideFromCapture || _recorder != null);
         if (_recorder != null) RecordingTick();
         if (_secs % 2 == 0) _ = _media.PollAsync();
         if (_secs % 2 == 0) { UpdateLiquid(); CheckElsewhere(); }
         if (_secs == 12) DebugLog($"notifications: {NotificationsStatus ?? "off"}");
         if (_secs % 30 == 0 && _phone?.Running == true) DebugLog($"phone: {_phone.NameStatus} url={_phone.Url}");                     // play/pause noticed by polling, not only by events
-        if (_secs % 4 == 0) _spectrum.FollowDefaultDevice();
+        // asks Windows about sound devices: slow at times, so never on the UI thread (it made the screen freeze for a moment)
+        if (_secs % 4 == 0 && _spectrum.Running && Interlocked.Exchange(ref _followBusy, 1) == 0)
+            _ = Task.Run(() => { try { _spectrum.FollowDefaultDevice(); } finally { Interlocked.Exchange(ref _followBusy, 0); } });
         if (_secs % 120 == 0 && _settings.LiquidEdge && _media.HasMedia && _media.IsPlaying)
             DebugLog($"waves: playing={_media.IsPlaying} running={_spectrum.Running} dev={_spectrum.DeviceName} fmt={_spectrum.Format} start=[{_spectrum.StartInfo}] packets={_spectrum.Packets} meter={_spectrum.UsingMeter} peak={_spectrum.LastPeak:0.000} frames={_spectrum.Frames} restarts={_spectrum.Restarts} energy={_spectrum.Energy:0.00} err={_spectrum.LastError}");
 
@@ -1226,6 +1278,7 @@ public partial class IslandWindow : Window
         UpdateNotchGeometry();
     }
     private bool _wasFlat;
+    private int _followBusy;
 
     /// <summary>Theme, island colour and shape.</summary>
     private void ApplyTheme()
@@ -1463,9 +1516,7 @@ public partial class IslandWindow : Window
         if (!music && pad != null)
         {
             CompactRight.Inlines.Add(new Run("   "));
-            CompactRight.Inlines.Add(new Run(pad.Glyph) { FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 12.5, BaselineAlignment = BaselineAlignment.Center,
-                                                          Foreground = pad.Percent is <= 15 && !pad.Charging ? new SolidColorBrush(Color.FromRgb(0xFF, 0x45, 0x3A)) : CompactRight.Foreground });
-            CompactRight.Inlines.Add(new Run(" " + pad.Text));
+            foreach (var inl in BatteryInlines(pad, CompactRight.Foreground)) CompactRight.Inlines.Add(inl);
         }
         CompactProgress.Visibility = music && _media.Duration > TimeSpan.Zero ? Visibility.Visible : Visibility.Collapsed;
         if (music && _media.Duration > TimeSpan.Zero)
@@ -1598,6 +1649,31 @@ public partial class IslandWindow : Window
         return _artBrush;
     }
 
+    private readonly Dictionary<int, (byte[] For, Brush B)> _soft = new();
+
+    /// <summary>A "blurred" cover: decoded at a few pixels wide and stretched smoothly — the look of a blur without its cost.</summary>
+    private Brush SoftArt(byte[] bytes, int px)
+    {
+        if (bytes == null) return null;
+        if (_soft.TryGetValue(px, out var c) && ReferenceEquals(c.For, bytes)) return c.B;
+        Brush b = null;
+        try
+        {
+            var bi = new BitmapImage();
+            using (var ms = new MemoryStream(bytes))
+            {
+                bi.BeginInit(); bi.CacheOption = BitmapCacheOption.OnLoad; bi.DecodePixelWidth = px; bi.StreamSource = ms; bi.EndInit();
+            }
+            bi.Freeze();
+            var ib = new ImageBrush(bi) { Stretch = Stretch.UniformToFill };
+            ib.Freeze();
+            b = ib;
+        }
+        catch { }
+        _soft[px] = (bytes, b);
+        return b;
+    }
+
     /// <summary>Most vivid average colour of the album art (for the equalizer and glow).</summary>
     private static Color AccentFrom(byte[] bytes)
     {
@@ -1679,8 +1755,8 @@ public partial class IslandWindow : Window
         ArtBox.Background = brush ?? (Brush)empty;
         ArtBoxC.Background = brush ?? (Brush)empty;
         ArtPlaceholder.Visibility = ArtPlaceholderC.Visibility = brush == null ? Visibility.Visible : Visibility.Collapsed;
-        MusicGlow.Fill = brush;
-        MirrorLeft.Fill = MirrorRight.Fill = brush;
+        MusicGlow.Fill = SoftArt(_media.Art, 8);
+        MirrorLeft.Fill = MirrorRight.Fill = SoftArt(_media.Art, 14);
         ApplyPlayerStyle(brush != null);
         ProgressFill.Background = ProgressFillC.Background = new SolidColorBrush(brush == null ? Colors.White : _accent);
         UpdateProgress();
@@ -1940,6 +2016,9 @@ public partial class IslandWindow : Window
         SaveClips();
         UpdateEmptyStates();
 
+        // a screenshot app (Lightshot, ShareX…) put it there: the screenshot's little island, like Isle's own
+        if (!fromUs && _settings.PeekWindowsShots && IsScreenshotTool(owner)
+            && PeekShot(path, bmp, L("Screenshot"), $"{bmp.PixelWidth}×{bmp.PixelHeight} · {src}")) return;
         if (!fromUs)
         {
             var card = new AlertData
@@ -2244,6 +2323,7 @@ public partial class IslandWindow : Window
     {
         bool clickThrough = _settings.ClickThrough && !_expanded;
         Native.SetClickThrough(_hwnd, clickThrough);
+        _passing = clickThrough;
         Pill.Opacity = _expanded
             ? 1 - Math.Clamp(_settings.ExpandedTransparency, 0, 0.6)
             : clickThrough ? 1 - Math.Clamp(_settings.ClickThroughTransparency, 0, 0.9)

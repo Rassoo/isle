@@ -138,6 +138,7 @@ public class Settings
     // ---- Devices ----
     public bool DeviceBatteries { get; set; } = true;        // controllers, headphones … in Control and cards
     public bool ControllerInPill { get; set; } = true;       // (old) gamepad % next to the clock
+    public string BatteryPillStyle { get; set; } = "icon";    // icon + %, battery + %, icon + battery, icon only (coloured by charge)
     public string BatteryInPill { get; set; } = "gamepad";   // whose charge sits next to the clock: off, gamepad, mouse, keyboard, headset, any
 
     // ---- Focus (Pomodoro) ----

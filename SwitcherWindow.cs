@@ -149,9 +149,23 @@ public class SwitcherWindow : Window
         Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, x, host.Top, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
     }
 
-    public void KeepOnTop()
+    private bool _fullHidden;
+
+    /// <summary>A video or game full screen on the switcher's monitor: step out of the way, like the island does.</summary>
+    public void CheckFullscreen(bool allowed)
     {
         if (_hwnd == IntPtr.Zero) return;
+        bool hide = allowed && !_expanded && Native.ForegroundIsFullscreen(_hwnd);
+        if (hide == _fullHidden) return;
+        _fullHidden = hide;
+        BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(hide ? 0 : 1, TimeSpan.FromMilliseconds(200)));
+        IsHitTestVisible = !hide;
+        if (hide) Native.SetClickThrough(_hwnd, true); else Native.SetClickThrough(_hwnd, false);
+    }
+
+    public void KeepOnTop()
+    {
+        if (_hwnd == IntPtr.Zero || _fullHidden) return;
         Native.HideFromCapture(_hwnd, _s.HideFromCapture);
         if (!_expanded) Native.KeepOnTop(_hwnd);
     }

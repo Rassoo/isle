@@ -38,6 +38,8 @@ public partial class IslandWindow
     }
     private readonly Dictionary<string, DateTime> _calFired = new();   // card key → event start (old ones are dropped)
     private readonly HashSet<string> _lowWarned = new();
+    private readonly Dictionary<string, int> _lowSeen = new();
+    private DateTime _hidChanged;
     private HashSet<string> _knownDevices;
     private DateTime _calDay = DateTime.Today;
     private bool _scanning;
@@ -51,6 +53,19 @@ public partial class IslandWindow
         _ = _calendar.RefreshAsync(_settings.Calendars);
         _ = ScanDevicesAsync();
         Dispatcher.InvokeAsync(async () => { await Task.Delay(TimeSpan.FromSeconds(25)); await CheckUpdatesAsync(false); });
+        StartPassThrough();
+        // a device plugged in or out (a charging cable too): read batteries again in a moment instead of waiting
+        try
+        {
+            HidSharp.DeviceList.Local.Changed += (_, _) => Dispatcher.InvokeAsync(async () =>
+            {
+                if ((DateTime.Now - _hidChanged).TotalSeconds < 3) return;
+                _hidChanged = DateTime.Now;
+                await Task.Delay(2000);
+                _ = ScanDevicesAsync();
+            });
+        }
+        catch { }
     }
 
     /// <summary>Every second, from OnTick.</summary>
@@ -241,6 +256,7 @@ public partial class IslandWindow
             foreach (var ev in evs) CalList.Children.Add(EventRow(ev));
         }
         CalEmpty.Visibility = _calendar.Events.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        CalConnectBtn.Visibility = _settings.Calendars.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         CalScroll.Visibility = _calendar.Events.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         if (CalViewMode != "month") RenderTimeline();
     }
@@ -488,64 +504,94 @@ public partial class IslandWindow
             AcceptsReturn = !double.IsNaN(h), TextWrapping = double.IsNaN(h) ? TextWrapping.NoWrap : TextWrapping.Wrap,
             VerticalContentAlignment = double.IsNaN(h) ? VerticalAlignment.Center : VerticalAlignment.Top
         };
-        FrameworkElement Label(string t) => new TextBlock { Text = L(t), FontSize = 11, Foreground = (Brush)FindResource("FgDim"), Margin = new Thickness(2, 8, 0, 4) };
-        FrameworkElement Segs((string Label, string Value)[] opts, Func<string> get, Action<string> set)
+        // ---- compact, like the players panel: small rows, choices in little menus, Enter saves ----
+        Action save = null;
+        void EnterSaves(TextBox t, bool multiline = false) => t.PreviewKeyDown += (_, k) =>
         {
-            var sp = new WrapPanel();
-            string group = "ce" + Guid.NewGuid().ToString("N")[..6];
-            foreach (var (l, v) in opts)
-            {
-                var rb = new RadioButton { Style = (Style)FindResource("Seg"), GroupName = group, Content = L(l), IsChecked = get() == v, FontSize = 11.5 };
-                var vv = v;
-                rb.Checked += (_, _) => set(vv);
-                sp.Children.Add(rb);
-            }
-            return new Border { Background = field, CornerRadius = new CornerRadius(9), Padding = new Thickness(2), Child = sp, HorizontalAlignment = HorizontalAlignment.Left };
+            if (k.Key == Key.Enter && !(multiline && Keyboard.Modifiers == ModifierKeys.Shift)) { k.Handled = true; save(); }
+            else if (k.Key == Key.Escape) { k.Handled = true; CalEditor.Visibility = Visibility.Collapsed; }
+        };
+        FrameworkElement Hinted(TextBox t, string hint)
+        {
+            var g = new Grid();
+            var h = new TextBlock { Text = L(hint), FontSize = t.FontSize - 0.5, Foreground = (Brush)FindResource("Ink80"), Margin = new Thickness(9, 0, 0, 0),
+                                    VerticalAlignment = t.AcceptsReturn ? VerticalAlignment.Top : VerticalAlignment.Center, IsHitTestVisible = false,
+                                    Visibility = t.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed };
+            if (t.AcceptsReturn) h.Margin = new Thickness(9, 5, 0, 0);
+            t.TextChanged += (_, _) => h.Visibility = t.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            g.Children.Add(t); g.Children.Add(h);
+            return g;
         }
+        // a small chip that opens a menu of choices
+        FrameworkElement Chip(string glyph, (string Label, string Value)[] opts, Func<string> get, Action<string> set)
+        {
+            var text = new TextBlock { FontSize = 11, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(5, 0, 3, 0) };
+            void Show() => text.Text = L(opts.FirstOrDefault(o => o.Value == get()).Label ?? opts[0].Label);
+            Show();
+            var sp = new StackPanel { Orientation = Orientation.Horizontal };
+            sp.Children.Add(new TextBlock { Text = glyph, FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 10.5, VerticalAlignment = VerticalAlignment.Center });
+            sp.Children.Add(text);
+            sp.Children.Add(new TextBlock { Text = "", FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 7.5, VerticalAlignment = VerticalAlignment.Center, Opacity = 0.6 });
+            var bt = new Button { Style = (Style)FindResource("IsleButton"), Background = field, Padding = new Thickness(8, 4, 7, 4), Margin = new Thickness(0, 0, 5, 0), Content = sp };
+            bt.Click += (_, _) =>
+            {
+                var menu = new ContextMenu { PlacementTarget = bt, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+                foreach (var (l, v) in opts)
+                {
+                    var vv = v;
+                    var mi = new MenuItem { Header = L(l), IsCheckable = true, IsChecked = get() == v };
+                    mi.Click += (_, _) => { set(vv); Show(); };
+                    menu.Items.Add(mi);
+                }
+                menu.IsOpen = true;
+            };
+            return bt;
+        }
+        var small = new Thickness(0, 6, 0, 0);
 
-        // title
+        // 1. title  ·  ✕
         var head = new DockPanel();
-        var close = new Button { Style = (Style)FindResource("GlyphButton"), Content = "\uE711", FontSize = 9, Padding = new Thickness(7, 5, 7, 5) };
+        var close = new Button { Style = (Style)FindResource("GlyphButton"), Content = "", FontSize = 8.5, Padding = new Thickness(7, 5, 7, 5), Margin = new Thickness(6, 0, 0, 0) };
         close.Click += (_, _) => CalEditor.Visibility = Visibility.Collapsed;
         DockPanel.SetDock(close, Dock.Right);
         head.Children.Add(close);
-        head.Children.Add(new TextBlock { Text = L(isNew ? "New plan" : "Edit plan"), FontSize = 14, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
-        body.Children.Add(head);
         var title = Box(e.Title, "Title");
-        title.Margin = new Thickness(0, 8, 0, 0);
-        body.Children.Add(title);
+        title.FontSize = 13; title.FontWeight = FontWeights.SemiBold;
+        EnterSaves(title);
+        head.Children.Add(Hinted(title, isNew ? "New plan" : "Title"));
+        body.Children.Add(head);
 
-        // day: ‹ Monday, 2 December ›  · all day
-        body.Children.Add(Label("When"));
-        var dayRow = new DockPanel();
-        var allDay = new CheckBox { Style = (Style)FindResource("Switch"), IsChecked = e.AllDay, VerticalAlignment = VerticalAlignment.Center };
-        var allDayLabel = new TextBlock { Text = L("All day"), FontSize = 12, Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
+        // 2. ‹ Mon, 2 Dec ›   18:00 – 19:30   all day
+        var whenRow = new DockPanel { Margin = small };
+        var allDay = new CheckBox { Style = (Style)FindResource("Switch"), IsChecked = e.AllDay, VerticalAlignment = VerticalAlignment.Center, ToolTip = L("All day"),
+                                    LayoutTransform = new ScaleTransform(0.8, 0.8) };
+        var allDayLabel = new TextBlock { Text = L("All day"), FontSize = 11, Margin = new Thickness(6, 0, 4, 0), VerticalAlignment = VerticalAlignment.Center, Foreground = (Brush)FindResource("FgDim") };
         DockPanel.SetDock(allDay, Dock.Right); DockPanel.SetDock(allDayLabel, Dock.Right);
-        dayRow.Children.Add(allDay); dayRow.Children.Add(allDayLabel);
-        var dayText = new TextBlock { FontSize = 12.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 6, 0), MinWidth = 150, TextAlignment = TextAlignment.Center };
-        void ShowDay() => dayText.Text = Loc.Culture.TextInfo.ToTitleCase(e.Start.ToString("ddd, d MMMM yyyy", Loc.Culture));
-        Button Arrow(string g, int days) {
-            var bt = new Button { Style = (Style)FindResource("GlyphButton"), Content = g, FontSize = 9, Padding = new Thickness(7, 5, 7, 5), Background = field };
+        whenRow.Children.Add(allDay); whenRow.Children.Add(allDayLabel);
+        var dayText = new TextBlock { FontSize = 11.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 2, 0), MinWidth = 68, TextAlignment = TextAlignment.Center };
+        void ShowDay() => dayText.Text = Loc.Culture.TextInfo.ToTitleCase(e.Start.ToString("ddd d MMM", Loc.Culture));
+        Button Arrow(string g, int days)
+        {
+            var bt = new Button { Style = (Style)FindResource("GlyphButton"), Content = g, FontSize = 8, Padding = new Thickness(5, 4, 5, 4) };
             bt.Click += (_, _) => { e.Start = e.Start.AddDays(days); e.End = e.End.AddDays(days); ShowDay(); };
             return bt;
         }
         var dayPick = new StackPanel { Orientation = Orientation.Horizontal };
-        dayPick.Children.Add(Arrow("\uE76B", -1)); dayPick.Children.Add(dayText); dayPick.Children.Add(Arrow("\uE76C", 1));
-        dayRow.Children.Add(dayPick);
-        body.Children.Add(dayRow);
-        ShowDay();
-
-        // time: 18:00 – 19:30
+        dayPick.Children.Add(Arrow("", -1)); dayPick.Children.Add(dayText); dayPick.Children.Add(Arrow("", 1));
+        whenRow.Children.Add(dayPick);
         string fmt = "HH:mm";
-        var from = Box(e.Start.ToString(fmt), "Start, e.g. 18:00"); from.Width = 70;
-        var to = Box(e.End.ToString(fmt), "End, e.g. 19:30"); to.Width = 70;
-        var timeRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
+        var from = Box(e.Start.ToString(fmt), "Start, e.g. 18:00"); from.Width = 54; from.Padding = new Thickness(2, 3, 2, 3); from.FontSize = 12; from.HorizontalContentAlignment = HorizontalAlignment.Center;
+        var to = Box(e.End.ToString(fmt), "End, e.g. 19:30"); to.Width = 54; to.Padding = new Thickness(2, 3, 2, 3); to.FontSize = 12; to.HorizontalContentAlignment = HorizontalAlignment.Center;
+        EnterSaves(from); EnterSaves(to);
+        var timeRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(6, 0, 0, 0) };
         timeRow.Children.Add(from);
-        timeRow.Children.Add(new TextBlock { Text = "–", Margin = new Thickness(8, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center });
+        timeRow.Children.Add(new TextBlock { Text = "–", Margin = new Thickness(4, 0, 4, 0), VerticalAlignment = VerticalAlignment.Center });
         timeRow.Children.Add(to);
-        var durHint = new TextBlock { FontSize = 11, Foreground = (Brush)FindResource("FgDim"), Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        var durHint = new TextBlock { FontSize = 10.5, Foreground = (Brush)FindResource("FgDim"), Margin = new Thickness(5, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, MinWidth = 30 };
         timeRow.Children.Add(durHint);
-        body.Children.Add(timeRow);
+        whenRow.Children.Add(timeRow);
+        body.Children.Add(whenRow);
+        ShowDay();
         void SyncAllDay() => timeRow.Visibility = allDay.IsChecked == true ? Visibility.Collapsed : Visibility.Visible;
         allDay.Click += (_, _) => SyncAllDay();
         SyncAllDay();
@@ -555,6 +601,7 @@ public partial class IslandWindow
             t = t.Trim().Replace('.', ':').Replace('h', ':');
             if (t.EndsWith(':')) t += "00";
             if (!t.Contains(':') && int.TryParse(t, out var hh) && hh is >= 0 and < 24) { ts = new TimeSpan(hh, 0, 0); return true; }
+            if (!t.Contains(':') && t.Length is 3 or 4 && int.TryParse(t, out var hm) && hm / 100 < 24 && hm % 100 < 60) { ts = new TimeSpan(hm / 100, hm % 100, 0); return true; }   // 1830
             return TimeSpan.TryParse(t, out ts) && ts >= TimeSpan.Zero && ts < TimeSpan.FromDays(1);
         }
         void Dur()
@@ -568,60 +615,70 @@ public partial class IslandWindow
         }
         from.TextChanged += (_, _) => Dur(); to.TextChanged += (_, _) => Dur(); Dur();
 
-        body.Children.Add(Label("Repeat"));
-        body.Children.Add(Segs(new[] { ("Never", ""), ("Daily", "daily"), ("Weekdays", "weekdays"), ("Weekly", "weekly"), ("Monthly", "monthly"), ("Yearly", "yearly") },
-                               () => e.Repeat ?? "", v => e.Repeat = v));
-
-        body.Children.Add(Label("Reminder"));
+        // 3. [⟳ Never ▾] [🔔 Default ▾]  ● ● ● ● ● ● ● ●
+        var opts = new DockPanel { Margin = small };
+        var chips = new StackPanel { Orientation = Orientation.Horizontal };
+        chips.Children.Add(Chip("", new[] { ("Never", ""), ("Daily", "daily"), ("Weekdays", "weekdays"), ("Weekly", "weekly"), ("Monthly", "monthly"), ("Yearly", "yearly") },
+                                () => e.Repeat ?? "", v => e.Repeat = v));
         string Rem() => e.Reminder == null ? "def" : e.Reminder.Value.ToString();
-        body.Children.Add(Segs(new[] { ("Default", "def"), ("None", "-1"), ("At start", "0"), ("10 min", "10"), ("30 min", "30"), ("1 h", "60"), ("1 day", "1440") },
-                               Rem, v => e.Reminder = v == "def" ? null : int.Parse(v)));
-
-        body.Children.Add(Label("Colour"));
-        var colors = new StackPanel { Orientation = Orientation.Horizontal };
+        chips.Children.Add(Chip("", new[] { ("Default", "def"), ("None", "-1"), ("At start", "0"), ("10 min", "10"), ("30 min", "30"), ("1 h", "60"), ("1 day", "1440") },
+                                Rem, v => e.Reminder = v == "def" ? null : int.Parse(v)));
+        DockPanel.SetDock(chips, Dock.Left);
+        opts.Children.Add(chips);
+        var colors = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
         void PaintColors()
         {
             colors.Children.Clear();
             foreach (var c in PlanColors)
             {
                 var col = (Color)ColorConverter.ConvertFromString(c);
-                var dot = new Border { Width = 20, Height = 20, CornerRadius = new CornerRadius(10), Margin = new Thickness(0, 0, 7, 0), Cursor = Cursors.Hand,
+                bool on = string.Equals(e.Color, c, StringComparison.OrdinalIgnoreCase);
+                var dot = new Border { Width = 13, Height = 13, CornerRadius = new CornerRadius(6.5), Margin = new Thickness(4, 0, 0, 0), Cursor = Cursors.Hand,
                                        Background = new SolidColorBrush(col),
-                                       BorderBrush = (Brush)FindResource("Ink"), BorderThickness = new Thickness(string.Equals(e.Color, c, StringComparison.OrdinalIgnoreCase) ? 2 : 0) };
+                                       BorderBrush = (Brush)FindResource("Ink"), BorderThickness = new Thickness(on ? 2 : 0) };
                 var cc = c;
                 dot.MouseLeftButtonUp += (_, _) => { e.Color = cc; PaintColors(); };
                 colors.Children.Add(dot);
             }
         }
         PaintColors();
-        body.Children.Add(colors);
+        opts.Children.Add(colors);
+        body.Children.Add(opts);
 
-        body.Children.Add(Label("Place or link"));
+        // 4. place, notes (one line each; notes grow while typing)
         var loc = Box(e.Location, "Address, or a Meet / Zoom / Teams link");
-        body.Children.Add(loc);
-        body.Children.Add(Label("Notes"));
-        var notes = Box(e.Notes, "Notes", 52);
-        body.Children.Add(notes);
+        loc.FontSize = 12;
+        EnterSaves(loc);
+        var locBox = Hinted(loc, "Place or link");
+        locBox.Margin = small;
+        body.Children.Add(locBox);
+        var notes = Box(e.Notes, "Notes", double.NaN);
+        notes.FontSize = 12; notes.AcceptsReturn = true; notes.TextWrapping = TextWrapping.Wrap; notes.MaxHeight = 70; notes.MinHeight = 26;
+        notes.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+        EnterSaves(notes, multiline: true);
+        var notesBox = Hinted(notes, "Notes (Shift+Enter for a new line)");
+        notesBox.Margin = small;
+        body.Children.Add(notesBox);
 
-        // buttons
-        var buttons = new WrapPanel { Margin = new Thickness(0, 12, 0, 2) };
+        // 5. Save · Delete     (Enter saves, Esc closes)
+        var buttons = new DockPanel { Margin = new Thickness(0, 8, 0, 0), LastChildFill = false };
         Button Btn(string text, bool primary, Action act, Brush bg = null)
         {
-            var bt = new Button { Style = (Style)FindResource("IsleButton"), Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(0, 0, 6, 6),
+            var bt = new Button { Style = (Style)FindResource("IsleButton"), Padding = new Thickness(12, 4, 12, 4), Margin = new Thickness(0, 0, 5, 0),
                                   Background = bg ?? (Brush)FindResource(primary ? "Ink" : "Ink1A"),
-                                  Content = new TextBlock { Text = L(text), FontSize = 12, FontWeight = FontWeights.SemiBold,
+                                  Content = new TextBlock { Text = L(text), FontSize = 11.5, FontWeight = FontWeights.SemiBold,
                                                             Foreground = bg != null ? Brushes.White : (Brush)FindResource(primary ? "InkInv" : "Ink") } };
             bt.Click += (_, _) => act();
             return bt;
         }
-        buttons.Children.Add(Btn("Save", true, () =>
+        save = () =>
         {
             e.Title = title.Text.Trim().Length > 0 ? title.Text.Trim() : L("Plan");
             e.AllDay = allDay.IsChecked == true;
             if (e.AllDay) { e.Start = e.Start.Date; e.End = e.Start.AddDays(1); }
             else
             {
-                if (!ParseTime(from.Text, out var a)) { from.Focus(); return; }
+                if (!ParseTime(from.Text, out var a)) { from.Focus(); from.SelectAll(); return; }
                 if (!ParseTime(to.Text, out var b)) b = a + TimeSpan.FromHours(1);
                 e.Start = e.Start.Date + a;
                 e.End = e.Start.Date + b;
@@ -636,7 +693,8 @@ public partial class IslandWindow
             CalEditor.Visibility = Visibility.Collapsed;
             _calDay = e.Start.Date;
             RenderCalendar();
-        }));
+        };
+        buttons.Children.Add(Btn("Save", true, () => save()));
         if (!isNew)
         {
             var red = new SolidColorBrush(Color.FromRgb(0xFF, 0x45, 0x3A));
@@ -656,7 +714,9 @@ public partial class IslandWindow
                 RenderCalendar();
             }, red));
         }
-        buttons.Children.Add(Btn("Cancel", false, () => CalEditor.Visibility = Visibility.Collapsed));
+        var keys = new TextBlock { Text = L("Enter saves · Esc closes"), FontSize = 10, Foreground = (Brush)FindResource("Ink80"), VerticalAlignment = VerticalAlignment.Center };
+        DockPanel.SetDock(keys, Dock.Right);
+        buttons.Children.Add(keys);
         body.Children.Add(buttons);
 
         Dispatcher.InvokeAsync(() => { Activate(); title.Focus(); title.SelectAll(); }, System.Windows.Threading.DispatcherPriority.Input);
@@ -717,7 +777,10 @@ public partial class IslandWindow
                     ShowCard(new AlertData { Kind = "device", Title = d.Name, Sub = L("Connected") + (d.Percent is { } p ? $" · {p}%" : "") }, 4);
             foreach (var d in list)
             {
-                if (d.Percent is <= 15 && !d.Charging && _lowWarned.Add(d.Key))
+                // low twice in a row before warning: one odd reading must not raise an alarm
+                bool low = d.Percent is <= 15 && !d.Charging;
+                _lowSeen[d.Key] = low ? _lowSeen.GetValueOrDefault(d.Key) + 1 : 0;
+                if (low && _lowSeen[d.Key] >= 2 && _lowWarned.Add(d.Key))
                     ShowCard(new AlertData { Kind = "warn", Title = d.Name, Sub = string.Format(L("Battery low · {0}%"), d.Percent) }, 8);
                 if (d.Percent is > 30 || d.Charging) _lowWarned.Remove(d.Key);
             }

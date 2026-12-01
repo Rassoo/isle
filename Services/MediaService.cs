@@ -163,8 +163,11 @@ public class MediaService
     }
 
     /// <summary>Notes which apps are making sound right now (not muted, level above silence).</summary>
+    private DateTime _lastListen;
+
     private void ListenToApps()
     {
+        _lastListen = DateTime.Now;
         try
         {
             // a fresh enumerator each time: this runs on Windows' event threads as well as the UI thread.
@@ -250,7 +253,8 @@ public class MediaService
     /// </summary>
     private GlobalSystemMediaTransportControlsSession AutoChoice(List<GlobalSystemMediaTransportControlsSession> all)
     {
-        ListenToApps();
+        // asking every sound device is slow: use the 2-second check's fresh answer when there is one
+        if ((DateTime.Now - _lastListen).TotalSeconds > 3) ListenToApps();
         var playing = all.Where(IsPlayingSession).ToList();
         var audible = playing.Where(s => Heard(s)).ToList();
         var cur = _session == null ? null : all.FirstOrDefault(a => a.SourceAppUserModelId == _session.SourceAppUserModelId);
@@ -284,6 +288,7 @@ public class MediaService
             }
             else
             {
+                await Task.Run(ListenToApps);       // off the UI thread
                 // Auto: re-check who you can hear; switch only when the answer changes
                 var all = _mgr?.GetSessions()?.Where(x => !IsHidden(x.SourceAppUserModelId, Hidden().ToList())).ToList();
                 if (all != null)
@@ -300,7 +305,7 @@ public class MediaService
             _pollPlaying = playing;
             if (playing)
             {
-                await Task.Run(ListenToApps);
+                if ((DateTime.Now - _lastListen).TotalSeconds > 1) await Task.Run(ListenToApps);
                 PlayingElsewhere = (DateTime.Now - _playingSince).TotalSeconds > 6 && !Heard(s, 6) && !MutedLately(s);
             }
             else PlayingElsewhere = false;
@@ -384,6 +389,8 @@ public class MediaService
                 Title = props?.Title;
                 Artist = props?.Artist;
                 Album = props?.AlbumTitle;
+                // the new song's name right away; its cover follows a moment later
+                Changed?.Invoke();
 
                 // the cover is read every time: Spotify sends the new title first and the new cover a moment later,
                 // so "same title → same cover" would keep the previous song's picture
@@ -400,11 +407,11 @@ public class MediaService
                     }
                     catch { }
                 }
-                if (art == null || Art == null || !art.AsSpan().SequenceEqual(Art)) Art = art;
+                if (art == null || Art == null || !art.AsSpan().SequenceEqual(Art)) { Art = art; Changed?.Invoke(); }
             }
         }
         catch { }
-        Changed?.Invoke();
+        if (s == null) Changed?.Invoke();
 
         // 2) the list of players for the switcher, all at once instead of one after another
         try

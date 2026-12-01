@@ -116,12 +116,32 @@ public partial class SettingsWindow : Window
             if ((string)rb.Tag == key) { rb.IsChecked = true; return; }
     }
 
+    // pages already built are kept: going back to one is instant instead of building every row again
+    private readonly Dictionary<string, StackPanel> _pages = new();
+    private static readonly HashSet<string> LivePages = new() { "About", "Monitors", "Layouts", "Calendar" };   // always fresh
+
     private void Show(string key)
     {
+        if (key == _section && _filter == null) _pages.Remove(key);   // asked to show the page it's already on = rebuild it
         _section = key;
         _filter = null;
+        if (!LivePages.Contains(key) && _pages.TryGetValue(key, out var page))
+        {
+            _card = null;
+            Body.Children.Clear();
+            Body.Children.Add(page);
+            Scroller.ScrollToTop();
+            return;
+        }
         Reset();
         _sections.First(s => s.Key == key).Build();
+        // move what was built into one panel that can be shown again later
+        var kids = Body.Children.Cast<UIElement>().ToList();
+        Body.Children.Clear();
+        var built = new StackPanel();
+        foreach (var k in kids) built.Children.Add(k);
+        Body.Children.Add(built);
+        _pages[key] = built;
     }
 
     private void Reset()
@@ -163,10 +183,23 @@ public partial class SettingsWindow : Window
     //  Building blocks
     // =====================================================================
 
+    private System.Windows.Threading.DispatcherTimer _apply;
+
+    /// <summary>
+    /// A setting changed. Saving and applying it to the island waits for a short pause, so dragging a slider doesn't
+    /// re-apply everything dozens of times a second. Other pages may show something that depends on it: they're rebuilt.
+    /// </summary>
     private void Changed()
     {
-        _island.SaveSettings();
-        _island.ApplySettings();
+        foreach (var k in _pages.Keys.Where(k => k != _section).ToList()) _pages.Remove(k);
+        if (_apply == null)
+        {
+            _apply = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(140) };
+            _apply.Tick += (_, _) => { _apply.Stop(); _island.SaveSettings(); _island.ApplySettings(); };
+            Closed += (_, _) => { if (_apply.IsEnabled) { _apply.Stop(); _island.SaveSettings(); _island.ApplySettings(); } };
+        }
+        _apply.Stop();
+        _apply.Start();
     }
 
     private void Header(string text, string sub = null)
@@ -399,7 +432,6 @@ public partial class SettingsWindow : Window
         // the pill can change size without telling this window; a light check keeps the frame on it
         var tick = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         tick.Tick += (_, _) => Frame();
-        tick.Start();
         SizeChangedEventHandler follow = (_, _) => Frame();
         pill.SizeChanged += follow;
         var mirror = new System.Windows.Shapes.Rectangle
@@ -407,6 +439,8 @@ public partial class SettingsWindow : Window
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Width = W, Height = H, Fill = brush,
             SnapsToDevicePixels = true
         };
+        // a kept page comes and goes: the preview follows the pill only while it's on screen
+        mirror.Loaded += (_, _) => { pill.SizeChanged -= follow; pill.SizeChanged += follow; tick.Start(); shownCx = double.NaN; Frame(); };
         mirror.Unloaded += (_, _) => { pill.SizeChanged -= follow; tick.Stop(); };
         mirrorRef = mirror;
         var wall = new LinearGradientBrush(Color.FromRgb(0x1E, 0x2A, 0x5A), Color.FromRgb(0x6B, 0x2E, 0x7A), new Point(0, 0), new Point(1, 1));
@@ -501,6 +535,7 @@ public partial class SettingsWindow : Window
             var sec = _sections.First(x => x.Key == (string)rb.Tag);
             if (rb.Content is StackPanel sp && sp.Children.Count > 1 && sp.Children[1] is TextBlock tb) tb.Text = L(sec.Title);
         }
+        _pages.Clear();
         Show(_section);
     }
 
@@ -549,6 +584,9 @@ public partial class SettingsWindow : Window
         Dropdown("Battery in the pill", "A small icon and the charge next to the clock while that device is connected",
             () => new List<(string, string)> { (L("Off"), "off"), (L("Controller"), "gamepad"), (L("Mouse"), "mouse"), (L("Keyboard"), "keyboard"), (L("Headphones"), "headset"), (L("Whichever is lowest"), "any") },
             () => S.BatteryInPill, v => S.BatteryInPill = v);
+        Seg("How it looks", "Device icon and %, a battery that empties, both, or just the icon coloured by its charge",
+            new[] { ("Icon %", "icon"), ("Battery %", "battery"), ("Icon + battery", "both"), ("Icon", "only") },
+            () => S.BatteryPillStyle, v => S.BatteryPillStyle = v);
         Toggle("Next meeting in the pill", "Its name and the minutes left, 15 minutes before it starts", () => S.NextEventInPill, v => S.NextEventInPill = v);
 
         Group("While music plays");
@@ -1078,7 +1116,7 @@ public partial class SettingsWindow : Window
         Seg("Where it appears", null, new[] { ("Right of the island", "right"), ("Left of the island", "left"), ("Under the island", "below") },
             () => S.ShotPeekSide, v => S.ShotPeekSide = v, below: true);
         Seg("Its size", null, new[] { ("Small", "S"), ("Medium", "M"), ("Large", "L") }, () => S.ShotPeekSize, v => S.ShotPeekSize = v);
-        Toggle("Also for Windows screenshots", "Print Screen, Win+Shift+S and the Snipping Tool — when they save to Pictures › Screenshots",
+        Toggle("Also for other screenshot apps", "Print Screen, Win+Shift+S, Snipping Tool, Lightshot, ShareX, Greenshot and others",
             () => S.PeekWindowsShots, v => S.PeekWindowsShots = v);
         Toggle("Recent screenshots on the Shelf", "The last 8 screenshots and recordings: drag one into a chat, click to open, right-click to copy", () => S.RecentShots, v => S.RecentShots = v);
         Group("Screen recording");
@@ -1564,6 +1602,9 @@ public partial class SettingsWindow : Window
         Dropdown("Battery in the pill", "A small icon and the charge next to the clock while that device is connected",
             () => new List<(string, string)> { (L("Off"), "off"), (L("Controller"), "gamepad"), (L("Mouse"), "mouse"), (L("Keyboard"), "keyboard"), (L("Headphones"), "headset"), (L("Whichever is lowest"), "any") },
             () => S.BatteryInPill, v => S.BatteryInPill = v);
+        Seg("How it looks", "Device icon and %, a battery that empties, both, or just the icon coloured by its charge",
+            new[] { ("Icon %", "icon"), ("Battery %", "battery"), ("Icon + battery", "both"), ("Icon", "only") },
+            () => S.BatteryPillStyle, v => S.BatteryPillStyle = v);
 
         Group("Focus");
         Seg("Focus length", null, new[] { ("15 min", "15"), ("25 min", "25"), ("45 min", "45"), ("60 min", "60") },

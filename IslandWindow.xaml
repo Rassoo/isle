@@ -245,11 +245,9 @@
 
                                 <Border x:Name="MusicCard" CornerRadius="20" Background="#161618" Height="146">
                                     <Grid>
-                                        <Rectangle x:Name="MusicGlow" Margin="-40,-60,-40,-40" Opacity="0.6">
-                                            <Rectangle.Effect>
-                                                <BlurEffect Radius="70" KernelType="Gaussian"/>
-                                            </Rectangle.Effect>
-                                        </Rectangle>
+                                        <!-- the cover, shrunk to a few pixels and stretched: looks blurred, costs nothing to draw
+                                             (a real blur was redrawn on every frame of the opening animation) -->
+                                        <Rectangle x:Name="MusicGlow" Margin="-40,-60,-40,-40" Opacity="0.6" RenderOptions.BitmapScalingMode="HighQuality"/>
                                         <Rectangle x:Name="MusicShade" Fill="#80000000"/>
 
                                         <!-- MIRROR: cover centred, soft blurred reflections on both sides -->
@@ -259,13 +257,10 @@
                                                     <ColumnDefinition Width="*"/>
                                                     <ColumnDefinition Width="*"/>
                                                 </Grid.ColumnDefinitions>
-                                                <Rectangle x:Name="MirrorLeft" Margin="-30,-30,10,-30" RenderTransformOrigin="0.5,0.5">
+                                                <Rectangle x:Name="MirrorLeft" Margin="-30,-30,10,-30" RenderTransformOrigin="0.5,0.5" RenderOptions.BitmapScalingMode="HighQuality">
                                                     <Rectangle.RenderTransform><ScaleTransform ScaleX="-1"/></Rectangle.RenderTransform>
-                                                    <Rectangle.Effect><BlurEffect Radius="34"/></Rectangle.Effect>
                                                 </Rectangle>
-                                                <Rectangle x:Name="MirrorRight" Grid.Column="1" Margin="10,-30,-30,-30">
-                                                    <Rectangle.Effect><BlurEffect Radius="34"/></Rectangle.Effect>
-                                                </Rectangle>
+                                                <Rectangle x:Name="MirrorRight" Grid.Column="1" Margin="10,-30,-30,-30" RenderOptions.BitmapScalingMode="HighQuality"/>
                                             </Grid>
                                             <Rectangle Fill="#73000000" IsHitTestVisible="False"/>
                                             <Grid Margin="12,10,12,8">
@@ -1330,11 +1325,20 @@
                                 </Border>
                                 <Grid Grid.Column="1" Margin="10,0,0,0">
                                     <ScrollViewer x:Name="CalScroll" VerticalScrollBarVisibility="Auto">
-                                        <StackPanel x:Name="CalList" Margin="0,2,6,0"/>
+                                        <StackPanel x:Name="CalList" Margin="0,2,6,32"/>
                                     </ScrollViewer>
-                                    <TextBlock x:Name="CalEmpty" Text="Nothing planned yet. Type a plan above, or connect Google / Outlook in Settings → Calendar."
+                                    <TextBlock x:Name="CalEmpty" Text="Nothing planned yet. Type a plan above and press Enter."
                                                FontSize="12" Foreground="{DynamicResource FgDim}" TextWrapping="Wrap" TextAlignment="Center" Margin="30,40,30,0"
-                                               VerticalAlignment="Top" Cursor="Hand" MouseLeftButtonUp="CalConnect_Click"/>
+                                               VerticalAlignment="Top"/>
+                                    <!-- no calendar connected yet: a small way to do it, in the empty corner -->
+                                    <Button x:Name="CalConnectBtn" Style="{StaticResource IsleButton}" Background="{DynamicResource Ink14}" Padding="10,5"
+                                            HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,6,2" Click="CalConnect_Click"
+                                            ToolTip="Google, Outlook, iCloud or any calendar link">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="&#xE71B;" FontFamily="{StaticResource IconFont}" FontSize="10.5" VerticalAlignment="Center"/>
+                                            <TextBlock Text="Connect calendar" FontSize="11.5" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </Button>
                                 </Grid>
                             </Grid>
 
@@ -1356,12 +1360,11 @@
                             </Border>
 
                             <!-- plan editor -->
-                            <Border Grid.Row="1" x:Name="CalEditor" Background="{DynamicResource IslandFill}" CornerRadius="18" Visibility="Collapsed"
-                                    HorizontalAlignment="Right" Width="390">
-                                <Border Background="{DynamicResource Card3}" CornerRadius="18" Padding="14,10">
-                                    <ScrollViewer VerticalScrollBarVisibility="Auto">
-                                        <StackPanel x:Name="CalEditorBody"/>
-                                    </ScrollViewer>
+                            <!-- small, only as tall as what's in it — like the players panel -->
+                            <Border Grid.Row="1" x:Name="CalEditor" Background="{DynamicResource IslandFill}" CornerRadius="16" Visibility="Collapsed"
+                                    HorizontalAlignment="Right" VerticalAlignment="Top" Width="368" Margin="0,0,0,0">
+                                <Border Background="{DynamicResource Card3}" CornerRadius="16" Padding="10,8,10,8">
+                                    <StackPanel x:Name="CalEditorBody"/>
                                 </Border>
                             </Border>
                         </Grid>

@@ -36,10 +36,26 @@ public partial class IslandWindow
         catch { return new Rect(0, 0, 0, 0); }
     }
 
+    private DateTime _lastPeek;
+    private string _lastPeekPath;
+
+    /// <summary>Apps that make screenshots and put them on the clipboard (Lightshot, ShareX, Greenshot, Snipping Tool…).</summary>
+    private static bool IsScreenshotTool(string owner)
+    {
+        var o = (owner ?? "").ToLowerInvariant();
+        if (o.EndsWith(".exe")) o = o[..^4];
+        return o is "lightshot" or "sharex" or "greenshot" or "snippingtool" or "screenclippinghost" or "flameshot" or "picpick"
+                    or "screenpresso" or "snagit32" or "snagiteditor" or "faststone capture" or "fscapture" or "gyazo" or "monosnap" or "skitch"
+                    or "joxi" or "screenshotmaster" or "nvidia share" or "xboxgamebar" or "gamebar";
+    }
+
     /// <summary>After a screenshot or recording: the little island next to the big one, if it's on.</summary>
     private bool PeekShot(string path, BitmapSource thumb, string title, string sub)
     {
         if (_settings.ShotPeekSeconds == 0 || path == null) return false;
+        // one screenshot can arrive twice (copied and saved by the same tool): one little island is enough
+        if (DateTime.Now - _lastPeek < TimeSpan.FromSeconds(3) && path != _lastPeekPath && title == L("Screenshot")) return true;
+        _lastPeek = DateTime.Now; _lastPeekPath = path;
         double size = _settings.ShotPeekSize switch { "S" => 0.85, "L" => 1.3, _ => 1.0 };
         ShotPeek.Show(path, thumb, title, sub, PillScreenRect(), _settings.ShotPeekSeconds, _settings.ShotPeekSide, size);
         return true;
@@ -106,6 +122,45 @@ public partial class IslandWindow
     private static extern int SHGetKnownFolderPath(ref Guid id, uint flags, IntPtr token, out IntPtr path);
 
     public bool IsExpanded => _expanded;
+
+    // ---------- clicks go through everything that isn't the pill itself ----------
+    // The window is bigger than the pill (shadow, glow, the liquid edge reaching for the pointer). Those parts are
+    // only drawn, but Windows would still give them the clicks — so Chrome tabs right next to or under the pill
+    // couldn't be clicked. A light check, 20 times a second, lets clicks through unless the pointer is on the pill.
+
+    private System.Windows.Threading.DispatcherTimer _passTimer;
+    private bool _passing;
+
+    private void StartPassThrough()
+    {
+        _passTimer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(50) };
+        _passTimer.Tick += (_, _) => UpdatePassThrough();
+        _passTimer.Start();
+    }
+
+    private void UpdatePassThrough()
+    {
+        if (_hwnd == IntPtr.Zero) return;
+        bool pass;
+        if (_expanded || (_settings.ClickThrough && !_expanded)) pass = _settings.ClickThrough && !_expanded;
+        else if (_hiddenForFullscreen) pass = true;
+        else if (Mouse.LeftButton == MouseButtonState.Pressed && !_passing) pass = false;     // a drag onto the island
+        else
+        {
+            pass = true;
+            if (Pill.IsVisible && Native.GetCursorPos(out var p))
+                try
+                {
+                    var a = Pill.PointToScreen(new Point(Ear, 0));
+                    var b = Pill.PointToScreen(new Point(Pill.ActualWidth - Ear, Pill.ActualHeight));
+                    pass = !(p.X >= a.X - 2 && p.X <= b.X + 2 && p.Y >= a.Y - 2 && p.Y <= b.Y + 2);
+                }
+                catch { pass = false; }
+        }
+        if (pass == _passing) return;
+        _passing = pass;
+        Native.SetClickThrough(_hwnd, pass);
+    }
 
     /// <summary>The pill itself, for the live preview in Settings.</summary>
     public FrameworkElement PillElement => Pill;

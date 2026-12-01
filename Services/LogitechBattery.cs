@@ -10,7 +10,7 @@ namespace Isle.Services;
 public static class LogitechBattery
 {
     private const int Logi = 0x046D;
-    private const byte Short = 0x10, Long = 0x11, Sw = 0x0A;
+    private const byte Short = 0x10, Long = 0x11;
 
     /// <summary>What a device told us once: where it answers and which feature holds its battery (asked again every time is slow).</summary>
     private sealed class Known
@@ -27,8 +27,15 @@ public static class LogitechBattery
     {
         var found = new List<DeviceBattery>();
         var devices = DeviceList.Local.GetHidDevices(Logi).ToList();
-        // a full search (every receiver slot, every feature) only now and then; in between, just ask the known devices
-        bool full = _known.Count == 0 || (DateTime.Now - _lastFullScan).TotalMinutes > 3;
+        // a full search (every receiver slot, every feature) only now and then; in between, just ask the known devices.
+        // Also right away when a Logitech device appeared or left (a charging cable plugged in = the mouse now talks
+        // over the cable) and soon after a known device stopped answering.
+        var sig = string.Join("|", devices.Select(d => d.DevicePath).OrderBy(x => x));
+        bool changed = sig != _sig;
+        _sig = sig;
+        bool full = _known.Count == 0 || changed || (DateTime.Now - _lastFullScan).TotalMinutes > 3
+                    || (_missed && (DateTime.Now - _lastFullScan).TotalSeconds > 30);
+        _missed = false;
         if (full)
         {
             Trace = "";
@@ -48,9 +55,11 @@ public static class LogitechBattery
                     {
                         try
                         {
-                            var k = Discover(s, outLen, idx);
+                            _kindAt.TryGetValue(d.DevicePath + idx, out var pref);
+                            var k = Discover(s, outLen, idx, pref);
                             if (k == null) continue;
                             k.Path = d.DevicePath;
+                            _kindAt[d.DevicePath + idx] = k.Kind;
                             // the same mouse answers on several channels (short/long report, receiver and cable): keep one
                             if (fresh.Any(x => x.Name == k.Name && (k.Name != "Logitech" || x.Idx == k.Idx))) continue;
                             fresh.Add(k);
@@ -62,8 +71,10 @@ public static class LogitechBattery
             lock (_known)
             {
                 // a sleeping mouse doesn't answer: keep what we knew about it instead of forgetting it
+                foreach (var f in fresh) _seen[f.Name] = DateTime.Now;
                 foreach (var k in _known.Where(k => !fresh.Any(f => f.Name == k.Name)))
-                    if (_last.TryGetValue(k.Name, out var l) && (DateTime.Now - l.At).TotalMinutes < 30) fresh.Add(k);
+                    if (_seen.TryGetValue(k.Name, out var seen) && (DateTime.Now - seen).TotalMinutes < 30
+                        && devices.Any(d => d.DevicePath == k.Path)) fresh.Add(k);
                 _known.Clear(); _known.AddRange(fresh);
             }
             LastScan = $"logitech: {devices.Count} hid, found " + string.Join(", ", fresh.Select(k => $"{k.Name}@{k.Idx:X2}/{k.Kind:X4}/{k.OutLen}")) + " ·" + (Trace.Length > 400 ? Trace[..400] : Trace);
@@ -81,11 +92,11 @@ public static class LogitechBattery
                 {
                     // the same two steps as the first time (which device answers reliably): find the feature, then read it
                     byte f = Feature(s, k.OutLen, k.Idx, k.Kind);
-                    if (f == 0) continue;                                // asleep: the last reading is added below
+                    if (f == 0) { _missed = true; continue; }            // asleep or moved to the cable: the last reading is added below
                     k.Feature = f;
                     var b = Status(s, k) ?? Status(s, k);
-                    if (b != null) { found.Add(b); _last[k.Name] = (b, DateTime.Now); }
-                    else LastError = $"no status from {k.Name}";
+                    if (b != null && Believable(k.Name, b)) { found.Add(b); _last[k.Name] = (b, DateTime.Now); }
+                    else if (b == null) { LastError = $"no status from {k.Name}"; _missed = true; }
                 }
                 catch (Exception ex) { LastError = ex.Message; }
             }
@@ -97,10 +108,36 @@ public static class LogitechBattery
     }
 
     private static readonly Dictionary<string, (DeviceBattery B, DateTime At)> _last = new();
+    private static readonly Dictionary<string, int> _odd = new();
+    private static readonly Dictionary<string, DateTime> _seen = new();
+    private static string _sig;
+    private static bool _missed;
 
-    private static Known Discover(HidStream s, int outLen, byte idx)
+    /// <summary>
+    /// A battery doesn't drop 38 points in ten seconds. A reading far from the last one (same charging state, within
+    /// a quarter of an hour) is only believed when the next one says the same — one garbled answer can't show 14%.
+    /// </summary>
+    private static bool Believable(string name, DeviceBattery b)
     {
-        byte f = Feature(s, outLen, idx, 0x1004); int kind = 0x1004;
+        if (b.Percent is not int now || !_last.TryGetValue(name, out var l) || l.B.Percent is not int was) return true;
+        if (b.Charging != l.B.Charging || (DateTime.Now - l.At).TotalMinutes > 15 || Math.Abs(now - was) <= 20) { _odd.Remove(name); return true; }
+        if (_odd.TryGetValue(name, out var o) && Math.Abs(o - now) <= 5) { _odd.Remove(name); return true; }
+        _odd[name] = now;
+        Trace += $" odd:{name}={now}(was {was})";
+        return false;
+    }
+
+    // which battery feature a device answered with: some mice have two (percent and volts) and a dropped answer used
+    // to switch between them from one scan to the next — two different readings of the same battery
+    private static readonly Dictionary<string, int> _kindAt = new();
+
+    private static Known Discover(HidStream s, int outLen, byte idx, int preferred = 0)
+    {
+        byte f = 0; int kind = 0;
+        if (preferred != 0)
+            for (int i = 0; i < 3 && f == 0; i++) { f = Feature(s, outLen, idx, preferred); kind = preferred; }
+        if (f == 0) { f = Feature(s, outLen, idx, 0x1004); kind = 0x1004; }
+        if (f == 0) { f = Feature(s, outLen, idx, 0x1004); kind = 0x1004; }     // the receiver sometimes drops the first answer
         if (f == 0) { f = Feature(s, outLen, idx, 0x1000); kind = 0x1000; }
         if (f == 0) { f = Feature(s, outLen, idx, 0x1001); kind = 0x1001; }
         if (f == 0) return null;
@@ -122,7 +159,7 @@ public static class LogitechBattery
         {
             case 0x1004:
                 pct = r[0] > 0 ? r[0] : r[1] switch { >= 8 => 90, >= 4 => 50, >= 2 => 20, _ => 5 };
-                charging = r[2] is 1 or 2;
+                charging = r[2] is 1 or 2 or 3;          // charging, slow charging, full (still on the cable)
                 break;
             case 0x1000:
                 pct = r[0]; charging = r[2] is 1 or 2 or 3;
@@ -152,7 +189,7 @@ public static class LogitechBattery
     private static byte Feature(HidStream s, int outLen, byte idx, int id)
     {
         var r = Call(s, outLen, idx, 0x00, 0, (byte)(id >> 8), (byte)id);
-        return r == null ? (byte)0 : r[0];
+        return r == null || r[0] > 0x3F ? (byte)0 : r[0];
     }
 
     private static string Name(HidStream s, int outLen, byte idx)
@@ -171,8 +208,10 @@ public static class LogitechBattery
             if (part.All(x => x != 0) == false && chars.Count < len) break;
         }
         var name = System.Text.Encoding.UTF8.GetString(chars.ToArray()).Trim();
-        return name.Length > 0 ? name : null;
+        return name.Length >= 3 && name.All(c => !char.IsControl(c)) ? name : null;     // "8" was a stray answer, not a name
     }
+
+    private static int _swNext;
 
     /// <summary>Sends one HID++ 2.0 request and waits for its answer; returns the answer's parameters, or null.</summary>
     private static byte[] Call(HidStream s, int outLen, byte idx, byte feature, int function, params byte[] args)
@@ -181,7 +220,8 @@ public static class LogitechBattery
         req[0] = outLen == 20 ? Long : Short;
         req[1] = idx;
         req[2] = feature;
-        req[3] = (byte)(function << 4 | Sw);
+        // a fresh id for each request (8..15): a late answer to an earlier question can't be taken for this one's
+        req[3] = (byte)(function << 4 | (0x08 + (_swNext++ & 7)));
         for (int i = 0; i < args.Length && 4 + i < req.Length; i++) req[4 + i] = args[i];
         s.Write(req);
         var buf = new byte[64];
@@ -190,8 +230,14 @@ public static class LogitechBattery
         {
             int n;
             try { n = s.Read(buf); } catch (TimeoutException) { if (idx is 1 or 0xFF) Trace += $" t{idx:X2}"; return null; }
-            if (n < 4 || buf[1] != idx) continue;
-            if (buf[2] == 0x8F || buf[2] == 0xFF) { if (idx is 1 or 0xFF) Trace += $" e{idx:X2}:{buf[4]:X2}{buf[5]:X2}"; return null; }      // error: no such device / feature
+            if (n < 6 || buf[0] is not (Short or Long) || buf[1] != idx) continue;
+            // an error only counts when it's about our own request (other apps talk to the same mouse)
+            if (buf[2] is 0x8F or 0xFF)
+            {
+                if (buf[3] != feature || buf[4] != req[3]) continue;
+                if (idx is 1 or 0xFF) Trace += $" e{idx:X2}:{buf[5]:X2}";
+                return null;
+            }
             if (buf[2] == feature && buf[3] == req[3]) return buf.Skip(4).Take(n - 4).ToArray();
         }
         return null;

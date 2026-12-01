@@ -32,7 +32,14 @@ public sealed class SpectrumService : IDisposable
     private string _deviceId;
     private volatile bool _died;
 
+    private readonly object _life = new();     // start / stop / follow can come from the UI and a background check
+
     public void Start()
+    {
+        lock (_life) StartCore();
+    }
+
+    private void StartCore()
     {
         if (_cap != null) return;
         try
@@ -112,6 +119,11 @@ public sealed class SpectrumService : IDisposable
     /// </summary>
     public void FollowDefaultDevice()
     {
+        lock (_life) FollowCore();
+    }
+
+    private void FollowCore()
+    {
         if (_cap == null) return;
         bool stale = (DateTime.Now - _lastData).TotalSeconds > 3 && (DateTime.Now - _started).TotalSeconds > 3;
         string target = null;
@@ -123,13 +135,18 @@ public sealed class SpectrumService : IDisposable
         if (_died || (target != null && target != _deviceId))
         {
             Restarts++;
-            Stop(); Start();
+            StopCore(); StartCore();
         }
     }
 
     public int Restarts { get; private set; }
 
     public void Stop()
+    {
+        lock (_life) StopCore();
+    }
+
+    private void StopCore()
     {
         var c = _cap;
         _cap = null;
