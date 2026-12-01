@@ -560,5 +560,10 @@ public static partial class Loc
         ["Plans made in Isle"] = ("Планы, созданные в Isle", "Плани, створені в Isle", "Projets créés dans Isle"),
         ["Add a plan — “Gym tomorrow 18:00”, “Dentist fri 14:30”"] = ("Добавьте план — «Зал завтра 18:00», «Стоматолог пт 14:30»", "Додайте план — «Зал завтра 18:00», «Стоматолог пт 14:30»", "Ajoutez un projet — « Sport demain 18:00 », « Dentiste ven 14:30 »"),
         ["Nothing planned yet. Type a plan above, or connect Google / Outlook in Settings → Calendar."] = ("Пока ничего не запланировано. Введите план выше или подключите Google / Outlook в Настройках → Календарь.", "Поки нічого не заплановано. Введіть план вище або підключіть Google / Outlook у Налаштуваннях → Календар.", "Rien de prévu pour l'instant. Tapez un projet ci-dessus ou connectez Google / Outlook dans Réglages → Agenda."),
+        ["Month"] = ("Месяц", "Місяць", "Mois"),
+        ["Day"] = ("День", "День", "Jour"),
+        ["Double-click to add a plan"] = ("Двойной щелчок — добавить план", "Подвійне клацання — додати план", "Double-clic pour ajouter un projet"),
+        ["Show Isle in screenshots and recordings"] = ("Показывать Isle на скриншотах и записях", "Показувати Isle на скриншотах і записах", "Afficher Isle sur les captures et enregistrements"),
+        ["Off: only you see it — screenshots, screen sharing and recordings leave it out"] = ("Выкл.: видите только вы — скриншоты, демонстрация экрана и записи его не покажут", "Вимк.: бачите лише ви — скриншоти, демонстрація екрана й записи його не покажуть", "Désactivé : vous seul la voyez — captures, partage d'écran et enregistrements l'excluent"),
     };
 }

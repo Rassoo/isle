@@ -9,7 +9,16 @@ public class PlayerInfo
     public string Title { get; set; }
     public bool Playing { get; set; }
     public bool Selected { get; set; }
-    public string Glyph => Playing ? "" : "";
+    public string Mark => Selected ? "  ●" : "";
+    public string Artist { get; set; }
+    public System.Windows.Media.ImageSource Cover { get; set; }
+    public string Glyph => "\uE8D6";
+    public System.Windows.Visibility CoverVis => Cover != null ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+    public string Sub => string.IsNullOrEmpty(Artist) ? Title : $"{Title} · {Artist}";
+    public string State => Playing ? "\uE768" : "\uE769";   // ▶ playing / ❚❚ paused
+    public System.Windows.Media.Brush StateBrush => Playing
+        ? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x30, 0xD1, 0x58))
+        : new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x99, 0xFF, 0xFF, 0xFF));
 }
 
 /// <summary>Reads what is playing from any app that talks to Windows media controls
@@ -130,6 +139,29 @@ public class MediaService
         catch { return false; }
     }
 
+    /// <summary>
+    /// Safety net for players whose "song changed" event doesn't reach us (it happens once a player is chosen by hand):
+    /// re-reads the song every couple of seconds and refreshes when it differs.
+    /// </summary>
+    public async Task PollAsync()
+    {
+        try
+        {
+            if (!string.IsNullOrEmpty(PinnedAppId))
+            {
+                // take a fresh handle on the chosen player; the old one can go stale
+                var fresh = _mgr?.GetSessions()?.FirstOrDefault(x => x.SourceAppUserModelId == PinnedAppId);
+                if (fresh != null) _session = fresh;
+            }
+            var s = _session;
+            if (s == null) return;
+            var props = await s.TryGetMediaPropertiesAsync();
+            bool playing = IsPlayingSession(s);
+            if (props?.Title != Title || props?.Artist != Artist || playing != IsPlaying) await RefreshAsync();
+        }
+        catch { }
+    }
+
     public void Select(string appId)
     {
         PinnedAppId = appId;
@@ -175,13 +207,20 @@ public class MediaService
             foreach (var x in _mgr?.GetSessions() ?? (IReadOnlyList<GlobalSystemMediaTransportControlsSession>)Array.Empty<GlobalSystemMediaTransportControlsSession>())
             {
                 if (IsHidden(x.SourceAppUserModelId, hidden)) continue;
-                string t = null;
-                try { t = (await x.TryGetMediaPropertiesAsync())?.Title; } catch { }
+                string t = null, a = null;
+                System.Windows.Media.ImageSource cover = null;
+                try
+                {
+                    var pp = await x.TryGetMediaPropertiesAsync();
+                    t = pp?.Title; a = pp?.Artist;
+                    cover = await CoverFor(x.SourceAppUserModelId + "|" + t, pp?.Thumbnail);
+                }
+                catch { }
                 players.Add(new PlayerInfo
                 {
                     AppId = x.SourceAppUserModelId,
                     Name = FriendlyName(x.SourceAppUserModelId),
-                    Title = t ?? "",
+                    Title = t ?? "", Artist = a ?? "", Cover = cover,
                     Playing = IsPlayingSession(x),
                     Selected = s != null && x.SourceAppUserModelId == s.SourceAppUserModelId
                 });
@@ -221,6 +260,33 @@ public class MediaService
         }
         catch { }
         Changed?.Invoke();
+    }
+
+    // small covers for the player list, one per song (kept for the last few)
+    private readonly Dictionary<string, System.Windows.Media.ImageSource> _covers = new();
+
+    private async Task<System.Windows.Media.ImageSource> CoverFor(string key, Windows.Storage.Streams.IRandomAccessStreamReference thumb)
+    {
+        if (_covers.TryGetValue(key, out var c)) return c;
+        if (thumb == null) return null;
+        try
+        {
+            using var ras = await thumb.OpenReadAsync();
+            using var stream = ras.AsStreamForRead();
+            using var ms = new MemoryStream();
+            await stream.CopyToAsync(ms);
+            ms.Position = 0;
+            var bi = new System.Windows.Media.Imaging.BitmapImage();
+            bi.BeginInit();
+            bi.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+            bi.DecodePixelWidth = 96;
+            bi.StreamSource = ms;
+            bi.EndInit();
+            bi.Freeze();
+            if (_covers.Count > 12) _covers.Clear();
+            return _covers[key] = bi;
+        }
+        catch { return null; }
     }
 
     /// <summary>Jump to a moment of the song (the player must allow it; Spotify and browsers do).</summary>

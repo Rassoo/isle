@@ -176,9 +176,16 @@ internal static class Native
     [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
 
     /// <summary>Like Island: the window stays visible to you but is left out of screenshots and screen recordings.</summary>
-    public static void HideFromCapture(IntPtr hwnd, bool hide)
+    [DllImport("user32.dll")] private static extern bool GetWindowDisplayAffinity(IntPtr hwnd, out uint affinity);
+
+    /// <summary>Hides the window from screenshots/recordings, or shows it again. Returns the affinity actually in effect.</summary>
+    public static uint HideFromCapture(IntPtr hwnd, bool hide)
     {
-        if (hwnd != IntPtr.Zero) SetWindowDisplayAffinity(hwnd, hide ? 0x11u /*WDA_EXCLUDEFROMCAPTURE*/ : 0u);
+        if (hwnd == IntPtr.Zero) return 0xFFFF;
+        uint want = hide ? 0x11u /*WDA_EXCLUDEFROMCAPTURE*/ : 0u;
+        if (GetWindowDisplayAffinity(hwnd, out var now) && now == want) return now;
+        if (!SetWindowDisplayAffinity(hwnd, want) && hide) SetWindowDisplayAffinity(hwnd, 0x01 /*WDA_MONITOR: older Windows*/);
+        return GetWindowDisplayAffinity(hwnd, out var after) ? after : 0xFFFF;
     }
 
     public static string ClassOf(IntPtr h)

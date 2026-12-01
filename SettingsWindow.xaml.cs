@@ -529,8 +529,8 @@ public partial class SettingsWindow : Window
 
         Group("Startup");
         Toggle("Start with Windows", null, () => S.StartWithWindows, v => { S.StartWithWindows = v; AutoStart.Set(v); });
-        Toggle("Hide Isle in screenshots and recordings", "You still see it; screenshots, screen sharing and recordings don't",
-            () => S.HideFromCapture, v => S.HideFromCapture = v);
+        Toggle("Show Isle in screenshots and recordings", "Off: only you see it — screenshots, screen sharing and recordings leave it out",
+            () => !S.HideFromCapture, v => S.HideFromCapture = !v);
         Toggle("Hide in fullscreen apps", "Games, videos, presentations — it comes back when you leave them",
             () => S.HideOnFullscreen, v => S.HideOnFullscreen = v);
 

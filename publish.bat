@@ -2,12 +2,13 @@
 setlocal
 chcp 65001 >nul
 cd /d "%~dp0"
-rem Sends the source to github.com/Rassoo/isle and publishes Isle.exe as a release.
+rem Sends the source to the private github.com/Rassoo/isle-src and publishes Isle.exe on the public github.com/Rassoo/isle.
 rem First run installs Git and GitHub CLI with winget, then asks you to sign in to GitHub in the browser once.
 
 set "GIT=%ProgramFiles%\Git\cmd\git.exe"
 set "GH=%ProgramFiles%\GitHub CLI\gh.exe"
 set "REPO=Rassoo/isle"
+set "SRC=Rassoo/isle-src"
 set "LOG=%~dp0publish.log"
 echo [%time%] start > "%LOG%"
 
@@ -43,7 +44,7 @@ echo  Isle %VER%
 rem ---- source ----
 if not exist ".git" (
   "%GIT%" init -b main >nul
-  "%GIT%" remote add origin https://github.com/%REPO%.git
+  "%GIT%" remote add origin https://github.com/%SRC%.git
 )
 "%GIT%" config user.name >nul 2>&1 || "%GIT%" config user.name "Rassoo"
 "%GIT%" config user.email >nul 2>&1 || "%GIT%" config user.email "Rassoo@users.noreply.github.com"

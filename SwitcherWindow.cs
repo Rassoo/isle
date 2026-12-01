@@ -149,7 +149,12 @@ public class SwitcherWindow : Window
         Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, x, host.Top, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
     }
 
-    public void KeepOnTop() { if (_hwnd != IntPtr.Zero && !_expanded) Native.KeepOnTop(_hwnd); }
+    public void KeepOnTop()
+    {
+        if (_hwnd == IntPtr.Zero) return;
+        Native.HideFromCapture(_hwnd, _s.HideFromCapture);
+        if (!_expanded) Native.KeepOnTop(_hwnd);
+    }
 
     // ---------------- data ----------------
 

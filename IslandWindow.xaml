@@ -369,38 +369,71 @@
                                         </Grid>
 
                                         <!-- Player switcher -->
-                                        <Border x:Name="PlayersPanel" Background="{DynamicResource Panel}" Visibility="Collapsed" Padding="10">
-                                            <DockPanel>
-                                                <DockPanel DockPanel.Dock="Top" Margin="4,0,0,6">
-                                                    <Button DockPanel.Dock="Right" Style="{StaticResource GlyphButton}" FontSize="10" Content="&#xE711;" Click="PlayersClose_Click"/>
-                                                    <TextBlock Text="Players" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                                </DockPanel>
-                                                <Button DockPanel.Dock="Bottom" Style="{StaticResource IsleButton}" HorizontalAlignment="Left"
-                                                        Content="Follow Windows automatically" Click="PlayersAuto_Click"/>
-                                                <ScrollViewer VerticalScrollBarVisibility="Hidden">
-                                                    <ItemsControl x:Name="PlayersList">
-                                                        <ItemsControl.ItemTemplate>
-                                                            <DataTemplate>
-                                                                <DockPanel Margin="0,1">
-                                                                    <Button DockPanel.Dock="Right" Style="{StaticResource GlyphButton}" FontSize="10" Content="&#xED1A;"
-                                                                            Tag="{Binding AppId}" Click="PlayerHide_Click" ToolTip="Never show this player"/>
-                                                                    <Button Style="{StaticResource IsleButton}" Background="Transparent" Tag="{Binding AppId}"
-                                                                            Click="PlayerPick_Click" HorizontalContentAlignment="Stretch" Padding="8,5">
-                                                                        <DockPanel>
-                                                                            <TextBlock DockPanel.Dock="Left" Text="{Binding Glyph}" FontFamily="{StaticResource IconFont}"
-                                                                                       FontSize="11" VerticalAlignment="Center" Margin="0,0,10,0" Foreground="{DynamicResource FgDim}"/>
-                                                                            <StackPanel HorizontalAlignment="Left">
-                                                                                <TextBlock Text="{Binding Name}" FontSize="12.5" FontWeight="SemiBold"/>
-                                                                                <TextBlock Text="{Binding Title}" FontSize="11" Foreground="{DynamicResource FgDim}" TextTrimming="CharacterEllipsis" MaxWidth="260"/>
+                                        <Border x:Name="PlayersPanel" Background="{DynamicResource IslandFill}" CornerRadius="20" Visibility="Collapsed" Margin="-1">
+                                            <Border Background="{DynamicResource Card}" CornerRadius="20" Padding="10,8,10,8">
+                                                <DockPanel>
+                                                    <DockPanel DockPanel.Dock="Top" Margin="4,0,0,6">
+                                                        <Button DockPanel.Dock="Right" Style="{StaticResource GlyphButton}" FontSize="9" Content="&#xE711;" Padding="7,5" Click="PlayersClose_Click"/>
+                                                        <Button DockPanel.Dock="Right" Style="{StaticResource IsleButton}" Background="{DynamicResource Ink14}" Padding="9,3" Margin="0,0,6,0"
+                                                                Click="PlayersAuto_Click" ToolTip="Follow Windows automatically">
+                                                            <StackPanel Orientation="Horizontal">
+                                                                <TextBlock Text="&#xE895;" FontFamily="{StaticResource IconFont}" FontSize="10" VerticalAlignment="Center"/>
+                                                                <TextBlock Text="Auto" FontSize="11" Margin="5,0,0,0" VerticalAlignment="Center"/>
+                                                            </StackPanel>
+                                                        </Button>
+                                                        <TextBlock Text="Players" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                                    </DockPanel>
+                                                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                                        <ItemsControl x:Name="PlayersList">
+                                                            <ItemsControl.ItemTemplate>
+                                                                <DataTemplate>
+                                                                    <Border Tag="{Binding AppId}" MouseLeftButtonUp="PlayerRow_Click" Cursor="Hand" CornerRadius="12" Padding="6,5,4,5" Margin="0,0,0,4">
+                                                                        <Border.Style>
+                                                                            <Style TargetType="Border">
+                                                                                <Setter Property="Background" Value="{DynamicResource Ink14}"/>
+                                                                                <Style.Triggers>
+                                                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                                                        <Setter Property="Background" Value="{DynamicResource Ink26}"/>
+                                                                                    </Trigger>
+                                                                                </Style.Triggers>
+                                                                            </Style>
+                                                                        </Border.Style>
+                                                                        <Grid>
+                                                                            <Grid.ColumnDefinitions>
+                                                                                <ColumnDefinition Width="Auto"/>
+                                                                                <ColumnDefinition Width="*"/>
+                                                                                <ColumnDefinition Width="Auto"/>
+                                                                                <ColumnDefinition Width="Auto"/>
+                                                                            </Grid.ColumnDefinitions>
+                                                                            <Grid Width="38" Height="38" Margin="0,0,10,0">
+                                                                                <Border CornerRadius="8" Background="{DynamicResource Ink1A}">
+                                                                                    <TextBlock Text="{Binding Glyph}" FontFamily="{StaticResource IconFont}" FontSize="14" Foreground="{DynamicResource FgDim}"
+                                                                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                                                </Border>
+                                                                                <Border CornerRadius="8" Visibility="{Binding CoverVis}">
+                                                                                    <Border.Background>
+                                                                                        <ImageBrush ImageSource="{Binding Cover}" Stretch="UniformToFill"/>
+                                                                                    </Border.Background>
+                                                                                </Border>
+                                                                            </Grid>
+                                                                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                                                <TextBlock FontSize="12.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis">
+                                                                                    <Run Text="{Binding Name, Mode=OneWay}"/><Run Text="{Binding Mark, Mode=OneWay}" Foreground="#30D158"/>
+                                                                                </TextBlock>
+                                                                                <TextBlock Text="{Binding Sub}" FontSize="11" Foreground="{DynamicResource FgDim}" TextTrimming="CharacterEllipsis"/>
                                                                             </StackPanel>
-                                                                        </DockPanel>
-                                                                    </Button>
-                                                                </DockPanel>
-                                                            </DataTemplate>
-                                                        </ItemsControl.ItemTemplate>
-                                                    </ItemsControl>
-                                                </ScrollViewer>
-                                            </DockPanel>
+                                                                            <TextBlock Grid.Column="2" Text="{Binding State}" FontFamily="{StaticResource IconFont}" FontSize="10"
+                                                                                       Foreground="{Binding StateBrush}" VerticalAlignment="Center" Margin="8,0,4,0"/>
+                                                                            <Button Grid.Column="3" Style="{StaticResource GlyphButton}" FontSize="10" Content="&#xED1A;" VerticalAlignment="Center"
+                                                                                    Padding="6,4" Margin="0" Tag="{Binding AppId}" Click="PlayerHide_Click" ToolTip="Never show this player"/>
+                                                                        </Grid>
+                                                                    </Border>
+                                                                </DataTemplate>
+                                                            </ItemsControl.ItemTemplate>
+                                                        </ItemsControl>
+                                                    </ScrollViewer>
+                                                </DockPanel>
+                                            </Border>
                                         </Border>
                                     </Grid>
                                 </Border>
@@ -1199,55 +1232,88 @@
                         <!-- CONTROL -->
                         <!-- CALENDAR -->
                         <Grid x:Name="PageCalendar" Visibility="Collapsed">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="232"/>
-                                <ColumnDefinition Width="*"/>
-                            </Grid.ColumnDefinitions>
-                            <Border Background="{DynamicResource Card}" CornerRadius="18" Padding="12,10,12,8">
-                                <DockPanel>
-                                    <DockPanel DockPanel.Dock="Top" Margin="2,0,0,6">
-                                        <Button DockPanel.Dock="Right" Style="{StaticResource GlyphButton}" Content="&#xE76C;" FontSize="10" Padding="6,4" Click="CalNext_Click"/>
-                                        <Button DockPanel.Dock="Right" Style="{StaticResource GlyphButton}" Content="&#xE8D1;" FontSize="10" Padding="6,4" Click="CalToday_Click" ToolTip="Today"/>
-                                        <Button DockPanel.Dock="Right" Style="{StaticResource GlyphButton}" Content="&#xE76B;" FontSize="10" Padding="6,4" Click="CalPrev_Click"/>
-                                        <TextBlock x:Name="CalMonth" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                    </DockPanel>
-                                    <TextBlock DockPanel.Dock="Bottom" x:Name="CalStatus" FontSize="10" Foreground="{DynamicResource Ink80}" Margin="2,4,0,0" TextTrimming="CharacterEllipsis"/>
-                                    <UniformGrid x:Name="CalGrid" Columns="7"/>
-                                </DockPanel>
-                            </Border>
-                            <Grid Grid.Column="1" Margin="10,0,0,0">
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="Auto"/>
-                                    <RowDefinition Height="*"/>
-                                </Grid.RowDefinitions>
-                                <!-- quick add: "Gym tomorrow 18:00" -->
-                                <Border Background="{DynamicResource Card}" CornerRadius="14" Padding="4" Margin="0,0,0,8">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+
+                            <!-- top bar: views + quick add -->
+                            <DockPanel Margin="0,0,0,8">
+                                <Border DockPanel.Dock="Left" Background="{DynamicResource Card}" CornerRadius="12" Padding="2" Margin="0,0,8,0" VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal">
+                                        <RadioButton x:Name="CalViewMonth" Style="{StaticResource Seg}" GroupName="CalView" Content="Month" IsChecked="True" Checked="CalView_Checked"/>
+                                        <RadioButton x:Name="CalViewWeek" Style="{StaticResource Seg}" GroupName="CalView" Content="Week" Checked="CalView_Checked"/>
+                                        <RadioButton x:Name="CalViewDay" Style="{StaticResource Seg}" GroupName="CalView" Content="Day" Checked="CalView_Checked"/>
+                                    </StackPanel>
+                                </Border>
+                                <Border Background="{DynamicResource Card}" CornerRadius="12" Padding="3">
                                     <DockPanel>
-                                        <Button DockPanel.Dock="Right" Style="{StaticResource GlyphButton}" Content="&#xE710;" FontSize="12" Padding="9,6"
+                                        <Button DockPanel.Dock="Right" Style="{StaticResource GlyphButton}" Content="&#xE710;" FontSize="11" Padding="8,4"
                                                 Background="{DynamicResource Ink1A}" Click="CalNew_Click" ToolTip="New plan"/>
                                         <Grid>
                                             <TextBox x:Name="CalQuick" Style="{StaticResource IsleTextBox}" Background="Transparent" BorderThickness="0" FontSize="12.5"
-                                                     Padding="8,5" KeyDown="CalQuick_KeyDown"/>
+                                                     Padding="8,3" KeyDown="CalQuick_KeyDown"/>
                                             <TextBlock x:Name="CalQuickHint" Text="Add a plan — “Gym tomorrow 18:00”, “Dentist fri 14:30”" FontSize="12" Foreground="{DynamicResource Ink80}"
-                                                       Margin="11,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+                                                       Margin="11,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" TextTrimming="CharacterEllipsis"/>
                                         </Grid>
                                     </DockPanel>
                                 </Border>
-                                <ScrollViewer Grid.Row="1" x:Name="CalScroll" VerticalScrollBarVisibility="Auto">
-                                    <StackPanel x:Name="CalList" Margin="0,2,6,0"/>
-                                </ScrollViewer>
-                                <TextBlock Grid.Row="1" x:Name="CalEmpty" Text="Nothing planned yet. Type a plan above, or connect Google / Outlook in Settings → Calendar."
-                                           FontSize="12" Foreground="{DynamicResource FgDim}" TextWrapping="Wrap" TextAlignment="Center" Margin="30,40,30,0"
-                                           VerticalAlignment="Top" Cursor="Hand" MouseLeftButtonUp="CalConnect_Click"/>
-                                <!-- plan editor -->
-                                <Border Grid.RowSpan="2" x:Name="CalEditor" Background="{DynamicResource Panel}" CornerRadius="16" Visibility="Collapsed">
-                                    <Border Background="{DynamicResource Card}" CornerRadius="16" Padding="14,10">
-                                        <ScrollViewer VerticalScrollBarVisibility="Auto">
-                                            <StackPanel x:Name="CalEditorBody"/>
-                                        </ScrollViewer>
-                                    </Border>
+                            </DockPanel>
+
+                            <!-- MONTH: grid on the left, agenda on the right -->
+                            <Grid Grid.Row="1" x:Name="CalMonthView">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="232"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Background="{DynamicResource Card}" CornerRadius="18" Padding="12,10,12,8">
+                                    <DockPanel>
+                                        <DockPanel DockPanel.Dock="Top" Margin="2,0,0,6">
+                                            <Button DockPanel.Dock="Right" Style="{StaticResource GlyphButton}" Content="&#xE76C;" FontSize="10" Padding="6,4" Click="CalNext_Click"/>
+                                            <Button DockPanel.Dock="Right" Style="{StaticResource GlyphButton}" Content="&#xE8D1;" FontSize="10" Padding="6,4" Click="CalToday_Click" ToolTip="Today"/>
+                                            <Button DockPanel.Dock="Right" Style="{StaticResource GlyphButton}" Content="&#xE76B;" FontSize="10" Padding="6,4" Click="CalPrev_Click"/>
+                                            <TextBlock x:Name="CalMonth" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                        </DockPanel>
+                                        <TextBlock DockPanel.Dock="Bottom" x:Name="CalStatus" FontSize="10" Foreground="{DynamicResource Ink80}" Margin="2,4,0,0" TextTrimming="CharacterEllipsis"/>
+                                        <UniformGrid x:Name="CalGrid" Columns="7"/>
+                                    </DockPanel>
                                 </Border>
+                                <Grid Grid.Column="1" Margin="10,0,0,0">
+                                    <ScrollViewer x:Name="CalScroll" VerticalScrollBarVisibility="Auto">
+                                        <StackPanel x:Name="CalList" Margin="0,2,6,0"/>
+                                    </ScrollViewer>
+                                    <TextBlock x:Name="CalEmpty" Text="Nothing planned yet. Type a plan above, or connect Google / Outlook in Settings → Calendar."
+                                               FontSize="12" Foreground="{DynamicResource FgDim}" TextWrapping="Wrap" TextAlignment="Center" Margin="30,40,30,0"
+                                               VerticalAlignment="Top" Cursor="Hand" MouseLeftButtonUp="CalConnect_Click"/>
+                                </Grid>
                             </Grid>
+
+                            <!-- WEEK / DAY: time grid with blocks -->
+                            <Border Grid.Row="1" x:Name="CalTimeView" Visibility="Collapsed" Background="{DynamicResource Card}" CornerRadius="18" Padding="8,8,4,6">
+                                <DockPanel>
+                                    <DockPanel DockPanel.Dock="Top" Margin="6,0,6,6">
+                                        <Button DockPanel.Dock="Right" Style="{StaticResource GlyphButton}" Content="&#xE76C;" FontSize="10" Padding="6,4" Click="CalNext_Click"/>
+                                        <Button DockPanel.Dock="Right" Style="{StaticResource GlyphButton}" Content="&#xE8D1;" FontSize="10" Padding="6,4" Click="CalToday_Click" ToolTip="Today"/>
+                                        <Button DockPanel.Dock="Right" Style="{StaticResource GlyphButton}" Content="&#xE76B;" FontSize="10" Padding="6,4" Click="CalPrev_Click"/>
+                                        <TextBlock x:Name="CalRange" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    </DockPanel>
+                                    <Grid DockPanel.Dock="Top" x:Name="CalDayHeads" Margin="44,0,10,4"/>
+                                    <Grid DockPanel.Dock="Top" x:Name="CalAllDay" Margin="44,0,10,4"/>
+                                    <ScrollViewer x:Name="CalTimeScroll" VerticalScrollBarVisibility="Auto">
+                                        <Grid x:Name="CalTimeGrid" Margin="0,6,4,6"/>
+                                    </ScrollViewer>
+                                </DockPanel>
+                            </Border>
+
+                            <!-- plan editor -->
+                            <Border Grid.Row="1" x:Name="CalEditor" Background="{DynamicResource IslandFill}" CornerRadius="18" Visibility="Collapsed"
+                                    HorizontalAlignment="Right" Width="390">
+                                <Border Background="{DynamicResource Card3}" CornerRadius="18" Padding="14,10">
+                                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                        <StackPanel x:Name="CalEditorBody"/>
+                                    </ScrollViewer>
+                                </Border>
+                            </Border>
                         </Grid>
 
                         <Grid x:Name="PageControl" Visibility="Collapsed">

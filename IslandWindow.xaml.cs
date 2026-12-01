@@ -691,7 +691,7 @@ public partial class IslandWindow : Window
         if (TabNotes?.IsChecked == true) return 390;
         if (TabWeather?.IsChecked == true) return 420;
         if (TabControl?.IsChecked == true) return 350 + (DevicesRow?.Visibility == Visibility.Visible ? 96 : 0);
-        if (TabCalendar?.IsChecked == true) return 430;
+        if (TabCalendar?.IsChecked == true) return 470;
         return ExpandedH;
     }
 
@@ -782,6 +782,8 @@ public partial class IslandWindow : Window
         if (_secs % 3 == 0 && !_expanded) Native.KeepOnTop(_hwnd);
         if (_secs % 30 == 0 && _sticky.FirstOrDefault() is { } ring && ring.Rings < 3) { ring.Rings++; SystemSounds.Asterisk.Play(); }
         if (_secs % 3 == 0) _switcher?.KeepOnTop();
+        if (_secs % 5 == 0) Native.HideFromCapture(_hwnd, _settings.HideFromCapture);
+        if (_secs % 2 == 0) _ = _media.PollAsync();   // keep it as set, whatever re-created the window
 
         // watchdog: something (a screen recorder, a remote-control session, Explorer restarting) hid our window
         if (!IsVisible) Show();
@@ -2091,7 +2093,8 @@ public partial class IslandWindow : Window
         _updatingVolume = false;
 
         _media.Pick();
-        Native.HideFromCapture(_hwnd, _settings.HideFromCapture);
+        var aff = Native.HideFromCapture(_hwnd, _settings.HideFromCapture);
+        DebugLog($"capture: hide={_settings.HideFromCapture} affinity=0x{aff:X}");
         ApplyTheme();
         UpdateLiquid();
         ApplySwitcher();
@@ -2403,6 +2406,14 @@ public partial class IslandWindow : Window
     private void PlayersAuto_Click(object sender, RoutedEventArgs e)
     {
         _media.Select(null);
+        PlayersPanel.Visibility = Visibility.Collapsed;
+    }
+
+    private void PlayerRow_Click(object sender, MouseButtonEventArgs e)
+    {
+        for (var d = e.OriginalSource as DependencyObject; d != null && d != sender; d = VisualTreeHelper.GetParent(d) ?? LogicalTreeHelper.GetParent(d))
+            if (d is Button) return;                         // the hide button handles itself
+        if (sender is FrameworkElement { Tag: string id }) _media.Select(id);
         PlayersPanel.Visibility = Visibility.Collapsed;
     }
 

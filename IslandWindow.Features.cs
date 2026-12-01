@@ -106,8 +106,32 @@ public partial class IslandWindow
         return ($"{t} · {when}", e);
     }
 
-    private void CalPrev_Click(object sender, RoutedEventArgs e) { _calDay = new DateTime(_calDay.Year, _calDay.Month, 1).AddMonths(-1); RenderCalendar(); }
-    private void CalNext_Click(object sender, RoutedEventArgs e) { _calDay = new DateTime(_calDay.Year, _calDay.Month, 1).AddMonths(1); RenderCalendar(); }
+    private string CalViewMode => CalViewWeek?.IsChecked == true ? "week" : CalViewDay?.IsChecked == true ? "day" : "month";
+
+    private void CalPrev_Click(object sender, RoutedEventArgs e) => CalStep(-1);
+    private void CalNext_Click(object sender, RoutedEventArgs e) => CalStep(1);
+
+    private void CalStep(int dir)
+    {
+        _calDay = CalViewMode switch
+        {
+            "week" => _calDay.AddDays(7 * dir),
+            "day" => _calDay.AddDays(dir),
+            _ => new DateTime(_calDay.Year, _calDay.Month, 1).AddMonths(dir)
+        };
+        RenderCalendar();
+    }
+
+    private void CalView_Checked(object sender, RoutedEventArgs e)
+    {
+        if (CalMonthView == null) return;
+        bool month = CalViewMode == "month";
+        CalMonthView.Visibility = month ? Visibility.Visible : Visibility.Collapsed;
+        CalTimeView.Visibility = month ? Visibility.Collapsed : Visibility.Visible;
+        CalEditor.Visibility = Visibility.Collapsed;
+        _scrolledTimeline = false;
+        RenderCalendar();
+    }
     private void CalToday_Click(object sender, RoutedEventArgs e) { _calDay = DateTime.Today; RenderCalendar(); }
     private void CalConnect_Click(object sender, RoutedEventArgs e) => OpenSettings("Calendar");
 
@@ -153,7 +177,12 @@ public partial class IslandWindow
                 cell.Children.Add(sp);
             }
             var dd = d;
-            cell.MouseLeftButtonUp += (_, _) => { _calDay = dd; RenderCalendar(); };
+            cell.ToolTip = L("Double-click to add a plan");
+            cell.MouseLeftButtonDown += (_, ev) =>
+            {
+                if (ev.ClickCount == 2) { ev.Handled = true; _calDay = dd; OpenEditor(NewPlan(dd), true); }
+            };
+            cell.MouseLeftButtonUp += (_, _) => { if (_calDay != dd) { _calDay = dd; RenderCalendar(); } };
             CalGrid.Children.Add(cell);
         }
 
@@ -188,6 +217,189 @@ public partial class IslandWindow
         }
         CalEmpty.Visibility = _calendar.Events.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         CalScroll.Visibility = _calendar.Events.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        if (CalViewMode != "month") RenderTimeline();
+    }
+
+    // ---------- week / day: hours down the side, plans as blocks ----------
+
+    private const double HourH = 44;
+    private bool _scrolledTimeline;
+
+    private void RenderTimeline()
+    {
+        var culture = Loc.Culture;
+        bool week = CalViewMode == "week";
+        int firstDow = (int)culture.DateTimeFormat.FirstDayOfWeek;
+        var start = week ? _calDay.Date.AddDays(-(((int)_calDay.DayOfWeek - firstDow + 7) % 7)) : _calDay.Date;
+        int n = week ? 7 : 1;
+        var days = Enumerable.Range(0, n).Select(i => start.AddDays(i)).ToList();
+
+        CalRange.Text = week
+            ? (days[0].Month == days[^1].Month
+                ? $"{days[0].Day}–{days[^1].Day} {culture.TextInfo.ToTitleCase(days[0].ToString("MMMM yyyy", culture))}"
+                : $"{days[0].ToString("d MMM", culture)} – {days[^1].ToString("d MMM yyyy", culture)}")
+            : culture.TextInfo.ToTitleCase(days[0].ToString("dddd, d MMMM yyyy", culture));
+
+        Brush dim = (Brush)FindResource("FgDim"), line = (Brush)FindResource("Ink14"), fg = (Brush)FindResource("Fg");
+        var red = new SolidColorBrush(Color.FromRgb(0xFF, 0x45, 0x3A));
+
+        void Columns(Grid g)
+        {
+            g.Children.Clear();
+            g.ColumnDefinitions.Clear();
+            for (int i = 0; i < n; i++) g.ColumnDefinitions.Add(new ColumnDefinition());
+        }
+
+        // day heads
+        Columns(CalDayHeads);
+        for (int i = 0; i < n; i++)
+        {
+            var d = days[i];
+            bool today = d == DateTime.Today;
+            var sp = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Cursor = Cursors.Hand, Background = Brushes.Transparent };
+            sp.Children.Add(new TextBlock { Text = culture.TextInfo.ToTitleCase(d.ToString("ddd", culture)), FontSize = 11, Foreground = today ? red : dim, VerticalAlignment = VerticalAlignment.Center });
+            sp.Children.Add(new Border
+            {
+                Margin = new Thickness(5, 0, 0, 0), CornerRadius = new CornerRadius(10), MinWidth = 20, Height = 20, Padding = new Thickness(4, 0, 4, 0),
+                Background = today ? red : Brushes.Transparent,
+                Child = new TextBlock { Text = d.Day.ToString(), FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = today ? Brushes.White : fg,
+                                        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+            });
+            var dd = d;
+            sp.MouseLeftButtonUp += (_, _) => { if (week) { _calDay = dd; CalViewDay.IsChecked = true; } };
+            Grid.SetColumn(sp, i);
+            CalDayHeads.Children.Add(sp);
+        }
+
+        // all-day plans
+        Columns(CalAllDay);
+        bool anyAllDay = false;
+        for (int i = 0; i < n; i++)
+        {
+            var stack = new StackPanel { Margin = new Thickness(2, 0, 2, 0) };
+            foreach (var ev in _calendar.On(days[i]).Where(x => x.AllDay))
+            {
+                anyAllDay = true;
+                stack.Children.Add(Block(ev, ev.Title, 18, compact: true));
+            }
+            Grid.SetColumn(stack, i);
+            CalAllDay.Children.Add(stack);
+        }
+        CalAllDay.Visibility = anyAllDay ? Visibility.Visible : Visibility.Collapsed;
+
+        // hour grid
+        var g = CalTimeGrid;
+        g.Children.Clear();
+        g.ColumnDefinitions.Clear();
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(40) });
+        for (int i = 0; i < n; i++) g.ColumnDefinitions.Add(new ColumnDefinition());
+        g.Height = HourH * 24;
+        string hf = Use12h ? "h tt" : "HH:mm";
+        for (int h = 0; h < 24; h++)
+        {
+            var lineB = new Border { Height = 1, Background = line, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, h * HourH, 0, 0) };
+            Grid.SetColumn(lineB, 1); Grid.SetColumnSpan(lineB, n);
+            g.Children.Add(lineB);
+            if (h > 0)
+                g.Children.Add(new TextBlock { Text = DateTime.Today.AddHours(h).ToString(hf, culture), FontSize = 9.5, Foreground = dim,
+                                               VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Right,
+                                               Margin = new Thickness(0, h * HourH - 7, 6, 0) });
+        }
+
+        for (int i = 0; i < n; i++)
+        {
+            var day = days[i];
+            var col = new Canvas { Background = Brushes.Transparent, ClipToBounds = false, Cursor = Cursors.Cross };
+            if (i > 0) col.Children.Add(new Border { Width = 1, Height = HourH * 24, Background = line });
+            // double-click an empty slot: a new plan at that time (rounded to 30 min)
+            col.MouseLeftButtonDown += (_, e) =>
+            {
+                if (e.ClickCount != 2 || e.OriginalSource != col) return;
+                e.Handled = true;
+                double mins = Math.Floor(e.GetPosition(col).Y / HourH * 2) * 30;
+                var st = day.AddMinutes(Math.Clamp(mins, 0, 23 * 60 + 30));
+                OpenEditor(new LocalEvent { Start = st, End = st.AddHours(1), Color = "#FF9F0A" }, true);
+            };
+            Grid.SetColumn(col, i + 1);
+            g.Children.Add(col);
+
+            // lay out overlapping plans side by side
+            var evs = _calendar.On(day).Where(x => !x.AllDay).OrderBy(x => x.Start).ThenByDescending(x => x.End).ToList();
+            var lanes = new List<DateTime>();
+            var placed = new List<(CalEvent Ev, int Lane)>();
+            foreach (var ev in evs)
+            {
+                var s0 = ev.Start < day ? day : ev.Start;
+                int lane = lanes.FindIndex(endT => endT <= s0);
+                if (lane < 0) { lanes.Add(ev.End); lane = lanes.Count - 1; } else lanes[lane] = ev.End;
+                placed.Add((ev, lane));
+            }
+            int laneCount = Math.Max(1, lanes.Count);
+            col.SizeChanged += (_, _) => Layout();
+            void Layout()
+            {
+                foreach (var b in col.Children.OfType<FrameworkElement>().Where(x => x.Tag is CalEvent).ToList()) col.Children.Remove(b);
+                double w = Math.Max(10, col.ActualWidth - 3);
+                foreach (var (ev, lane) in placed)
+                {
+                    var s0 = ev.Start < day ? day : ev.Start;
+                    var e0 = ev.End > day.AddDays(1) ? day.AddDays(1) : ev.End;
+                    double top = (s0 - day).TotalMinutes / 60 * HourH;
+                    double hgt = Math.Max(18, (e0 - s0).TotalMinutes / 60 * HourH - 2);
+                    string time = s0.ToString(Use12h ? "h:mm tt" : "HH:mm", culture);
+                    var block = Block(ev, ev.Title, hgt, compact: hgt < 34, time: time);
+                    block.Width = w / laneCount - 2;
+                    Canvas.SetLeft(block, 2 + lane * (w / laneCount));
+                    Canvas.SetTop(block, top + 1);
+                    col.Children.Add(block);
+                }
+            }
+            Layout();
+
+            if (day == DateTime.Today)
+            {
+                double y = DateTime.Now.TimeOfDay.TotalHours * HourH;
+                var nowLine = new Grid { Height = 9, Margin = new Thickness(-4, y - 4.5, 0, 0), VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false };
+                nowLine.Children.Add(new Border { Height = 2, Background = red, VerticalAlignment = VerticalAlignment.Center });
+                nowLine.Children.Add(new Ellipse { Width = 9, Height = 9, Fill = red, HorizontalAlignment = HorizontalAlignment.Left });
+                Grid.SetColumn(nowLine, i + 1);
+                g.Children.Add(nowLine);
+            }
+        }
+
+        if (!_scrolledTimeline)
+        {
+            _scrolledTimeline = true;
+            double target = (days.Contains(DateTime.Today) ? Math.Max(0, DateTime.Now.Hour - 2) : 8) * HourH;
+            Dispatcher.InvokeAsync(() => CalTimeScroll.ScrollToVerticalOffset(target), System.Windows.Threading.DispatcherPriority.Loaded);
+        }
+    }
+
+    /// <summary>A plan as a coloured block: tinted fill, a bar on the left, title and time.</summary>
+    private FrameworkElement Block(CalEvent ev, string title, double height, bool compact, string time = null)
+    {
+        var c = ev.Color;
+        var b = new Border
+        {
+            Tag = ev, Height = height, Margin = new Thickness(0, 0, 0, 2), CornerRadius = new CornerRadius(6),
+            Background = new SolidColorBrush(Color.FromArgb(0x4D, c.R, c.G, c.B)),
+            BorderBrush = new SolidColorBrush(c), BorderThickness = new Thickness(3, 0, 0, 0),
+            Padding = new Thickness(5, compact ? 1 : 3, 4, 1), ClipToBounds = true,
+            Cursor = ev.Editable ? Cursors.Hand : Cursors.Arrow,
+            ToolTip = $"{ev.Title}\n{TimeRange(ev)}" + (string.IsNullOrEmpty(ev.Location) ? "" : "\n" + ev.Location) + (ev.Editable ? "" : "\n" + ev.Calendar)
+        };
+        var sp = new StackPanel();
+        sp.Children.Add(new TextBlock { Text = compact && time != null ? $"{time}  {title}" : title, FontSize = 11, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+        if (!compact && time != null)
+            sp.Children.Add(new TextBlock { Text = TimeRange(ev), FontSize = 10, Foreground = (Brush)FindResource("FgDim"), TextTrimming = TextTrimming.CharacterEllipsis });
+        b.Child = sp;
+        b.MouseLeftButtonDown += (_, e) =>
+        {
+            e.Handled = true;
+            if (ev.Editable && _calendar.FindLocal(ev.LocalId) is { } le) OpenEditor(le, false, ev.Start);
+            else if (ev.Link != null && e.ClickCount == 2) OpenUrl(ev.Link);
+        };
+        return b;
     }
 
     // ---------- making plans ----------
