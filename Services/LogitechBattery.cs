@@ -34,7 +34,7 @@ public static class LogitechBattery
         bool changed = sig != _sig;
         _sig = sig;
         bool full = _known.Count == 0 || changed || (DateTime.Now - _lastFullScan).TotalMinutes > 3
-                    || (_missed && (DateTime.Now - _lastFullScan).TotalSeconds > 30);
+                    || (_missed && (DateTime.Now - _lastFullScan).TotalSeconds > 120);
         _missed = false;
         if (full)
         {

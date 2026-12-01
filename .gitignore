@@ -8,3 +8,5 @@ release/
 retry.flag
 monitors.txt
 Claude outputs/
+publish.ok
+go-public.log

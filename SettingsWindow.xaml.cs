@@ -191,7 +191,9 @@ public partial class SettingsWindow : Window
     /// </summary>
     private void Changed()
     {
-        foreach (var k in _pages.Keys.Where(k => k != _section).ToList()) _pages.Remove(k);
+        // changed from the search results: every kept page may now show an old value
+        if (_filter != null) _pages.Clear();
+        else foreach (var k in _pages.Keys.Where(k => k != _section).ToList()) _pages.Remove(k);
         if (_apply == null)
         {
             _apply = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(140) };

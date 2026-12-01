@@ -30,6 +30,8 @@ public sealed class NotificationService : IDisposable
     private readonly string _db = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                                               "Microsoft", "Windows", "Notifications", "wpndatabase.db");
     private System.Threading.Timer _timer;
+    private (long, long, long, long) _stamp;
+    private int _skips;
     private long _lastId = -1;
     private int _busy;
 
@@ -54,6 +56,12 @@ public sealed class NotificationService : IDisposable
         try
         {
             if (!File.Exists(_db)) { LastError = "no notification database"; return; }
+            // nothing written to the database since the last look: no need to open it (checked every second)
+            var wal = new FileInfo(_db + "-wal");
+            var main = new FileInfo(_db);
+            var stamp = (main.LastWriteTimeUtc.Ticks, main.Length, wal.Exists ? wal.LastWriteTimeUtc.Ticks : 0, wal.Exists ? wal.Length : 0);
+            if (_lastId >= 0 && stamp == _stamp && ++_skips < 10) return;      // still a real look every 10 s, just in case
+            _stamp = stamp; _skips = 0;
             var rows = Read(_lastId);
             Working = true;
             LastError = null;

@@ -15,6 +15,7 @@ public sealed class MouseBridge : IDisposable
     private readonly LowLevelMouseProc _proc;          // kept alive: Windows calls it
     private List<Native.MonitorInfo> _mons = new();
     private DateTime _monsAt;
+    private long _monsTick;
     private POINT _last;
     private bool _haveLast;
 
@@ -51,6 +52,7 @@ public sealed class MouseBridge : IDisposable
     public void Refresh()
     {
         _mons = Native.Monitors();      // replaced as a whole: the hook thread only ever reads it
+        _lastMon = null;
         _monsAt = DateTime.Now;
     }
 
@@ -61,7 +63,19 @@ public sealed class MouseBridge : IDisposable
         _threadId = 0;
     }
 
-    private Native.MonitorInfo At(int x, int y) => _mons.FirstOrDefault(m => x >= m.Left && x < m.Right && y >= m.Top && y < m.Bottom);
+    // runs on every mouse move (up to 8000 times a second with a gaming mouse): no LINQ, no allocations
+    private Native.MonitorInfo At(int x, int y)
+    {
+        var mons = _mons;
+        for (int i = 0; i < mons.Count; i++)
+        {
+            var m = mons[i];
+            if (x >= m.Left && x < m.Right && y >= m.Top && y < m.Bottom) return m;
+        }
+        return null;
+    }
+
+    private Native.MonitorInfo _lastMon;
 
     private IntPtr Hook(int code, IntPtr wParam, IntPtr lParam)
     {
@@ -69,17 +83,24 @@ public sealed class MouseBridge : IDisposable
         {
             if (code >= 0 && wParam == (IntPtr)0x0200)                // WM_MOUSEMOVE
             {
-                var h = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
-                if ((h.flags & 1) == 0 && _mons.Count > 1)               // not from SetCursorPos / another program
+                // read the three numbers straight from the hook data (no struct copy per move)
+                int px = Marshal.ReadInt32(lParam, 0), py = Marshal.ReadInt32(lParam, 4), flags = Marshal.ReadInt32(lParam, 12);
+                var h = new MSLLHOOKSTRUCT { pt = new POINT { X = px, Y = py }, flags = (uint)flags };
+                if ((flags & 1) == 0 && _mons.Count > 1)               // not from SetCursorPos / another program
                 {
-                    if ((DateTime.Now - _monsAt).TotalSeconds > 5) Refresh();
+                    // still inside the same screen: nothing to do — the common case, kept as cheap as possible
+                    var lm = _lastMon;
+                    if (lm != null && px >= lm.Left && px < lm.Right && py >= lm.Top && py < lm.Bottom) { _last.X = px; _last.Y = py; return CallNextHookEx(_hook, code, wParam, lParam); }
+                    if (Environment.TickCount64 - _monsTick > 5000) { Refresh(); _monsTick = Environment.TickCount64; }
                     if (!_haveLast) { GetCursorPos(out _last); _haveLast = true; }
                     var from = At(_last.X, _last.Y);
                     var to = At(h.pt.X, h.pt.Y);
+                    _lastMon = to;
                     if (from != null && to != from && Bridge(from, h.pt, out var dest))
                     {
                         SetCursorPos(dest.X, dest.Y);
                         _last = dest;
+                        _lastMon = At(dest.X, dest.Y);
                         return (IntPtr)1;                                 // swallow Windows' own (jumpy) move
                     }
                     _last = to != null ? h.pt : _last;

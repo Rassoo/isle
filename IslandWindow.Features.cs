@@ -74,7 +74,8 @@ public partial class IslandWindow
     {
         if (secs % 900 == 0 && _settings.Calendars.Count > 0) _ = _calendar.RefreshAsync(_settings.Calendars);
         // batteries: every 20 s, every 5 s while the Control tab is open (plugging in a cable shows up quickly)
-        if (secs % 20 == 10 || (_expanded && TabControl.IsChecked == true && secs % 5 == 0)) _ = ScanDevicesAsync();
+        // (once a minute while a game is full screen: less talking to the mouse while it matters most)
+        if (secs % (_hiddenForFullscreen ? 60 : 20) == 10 || (_expanded && TabControl.IsChecked == true && secs % 5 == 0)) _ = ScanDevicesAsync();
         if (secs % (6 * 3600) == 0 && secs > 0) _ = CheckUpdatesAsync(false);
         CalendarCards();
         if (secs % 2 == 0 && _settings.AutoArrange && _settings.WindowRules.Count > 0)
@@ -1014,6 +1015,8 @@ public partial class IslandWindow
 
     private string _lastLogiLog;
 
+    private string _devSig;
+
     private async Task ScanDevicesAsync()
     {
         if (!_settings.DeviceBatteries || _scanning) return;
@@ -1037,9 +1040,14 @@ public partial class IslandWindow
                 if (d.Percent is > 30 || d.Charging) _lowWarned.Remove(d.Key);
             }
             _knownDevices = keys;
+            // same devices, same numbers: leave the list (and the panel size) alone instead of rebuilding it
+            var sig = string.Join("|", list.Select(d => $"{d.Key}:{d.Percent}:{d.Charging}:{d.Name}"));
+            if (sig == _devSig) return;
+            bool countChanged = (DevicesList.ItemsSource as System.Collections.ICollection)?.Count != list.Count;
+            _devSig = sig;
             DevicesList.ItemsSource = list;
             DevicesRow.Visibility = list.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-            if (_expanded && TabControl.IsChecked == true) AnimateSize(ExpandedW, TabHeight(), 250);
+            if (countChanged && _expanded && TabControl.IsChecked == true) AnimateSize(ExpandedW, TabHeight(), 250);
             UpdateCompact();
         }
         catch (Exception ex) { App.Log(ex); }

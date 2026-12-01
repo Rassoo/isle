@@ -166,9 +166,20 @@ public partial class IslandWindow : Window
     private bool _hiddenForFullscreen;
     private IntPtr _lastFg;
 
+    private static int _logWrites = 199;      // the first write checks the size
+    private static readonly object LogLock = new();
+
     public static void DebugLog(string msg)
     {
-        try { File.AppendAllText(System.IO.Path.Combine(AppContext.BaseDirectory, "debug.log"), $"[{DateTime.Now:HH:mm:ss}] {msg}\n"); } catch { }
+        try
+        {
+            var path = System.IO.Path.Combine(AppContext.BaseDirectory, "debug.log");
+            // kept small: past 1 MB the log becomes debug.old.log and starts again
+            if (++_logWrites % 200 == 0 && new FileInfo(path) is { Exists: true, Length: > 1_000_000 })
+                File.Move(path, System.IO.Path.ChangeExtension(path, ".old.log"), true);
+            lock (LogLock) File.AppendAllText(path, $"[{DateTime.Now:HH:mm:ss}] {msg}\n");
+        }
+        catch { }
     }
     private DateTime _volUntil;
     private bool _updatingVolume;
@@ -880,7 +891,7 @@ public partial class IslandWindow : Window
         // while a screenshot / recording overlay is up, leave the window order alone: re-stacking every few seconds
         // made the frozen screen redraw (a short freeze each time)
         bool overlay = CaptureOverlay.IsOpen || DrawOverlay.IsOpen;
-        if (_secs % 3 == 0 && !_expanded && !overlay) Native.KeepOnTop(_hwnd);
+        if (_secs % 3 == 0 && !_expanded && !overlay && !_hiddenForFullscreen) Native.KeepOnTop(_hwnd);   // not over a game: no re-stacking
         if (_secs % 30 == 0 && _sticky.FirstOrDefault() is { } ring && ring.Rings < 3) { ring.Rings++; SystemSounds.Asterisk.Play(); }
         if (_secs % 3 == 0 && !overlay) _switcher?.KeepOnTop();
         _switcher?.CheckFullscreen(_settings.HideOnFullscreen);
@@ -889,11 +900,11 @@ public partial class IslandWindow : Window
         if (_secs % 2 == 0) _ = _media.PollAsync();
         if (_secs % 2 == 0) { UpdateLiquid(); CheckElsewhere(); }
         if (_secs == 12) DebugLog($"notifications: {NotificationsStatus ?? "off"}");
-        if (_secs % 30 == 0 && _phone?.Running == true) DebugLog($"phone: {_phone.NameStatus} url={_phone.Url}");                     // play/pause noticed by polling, not only by events
+        if (_secs % 600 == 30 && _phone?.Running == true) DebugLog($"phone: {_phone.NameStatus} url={_phone.Url}");     // every 10 min                     // play/pause noticed by polling, not only by events
         // asks Windows about sound devices: slow at times, so never on the UI thread (it made the screen freeze for a moment)
         if (_secs % 4 == 0 && _spectrum.Running && Interlocked.Exchange(ref _followBusy, 1) == 0)
             _ = Task.Run(() => { try { _spectrum.FollowDefaultDevice(); } finally { Interlocked.Exchange(ref _followBusy, 0); } });
-        if (_secs % 120 == 0 && _settings.LiquidEdge && _media.HasMedia && _media.IsPlaying)
+        if (_secs % 900 == 0 && _settings.LiquidEdge && _media.HasMedia && _media.IsPlaying)
             DebugLog($"waves: playing={_media.IsPlaying} running={_spectrum.Running} dev={_spectrum.DeviceName} fmt={_spectrum.Format} start=[{_spectrum.StartInfo}] packets={_spectrum.Packets} meter={_spectrum.UsingMeter} peak={_spectrum.LastPeak:0.000} frames={_spectrum.Frames} restarts={_spectrum.Restarts} energy={_spectrum.Energy:0.00} err={_spectrum.LastError}");
 
         // watchdog: something (a screen recorder, a remote-control session, Explorer restarting) hid our window
@@ -907,6 +918,8 @@ public partial class IslandWindow : Window
         if (hide != _hiddenForFullscreen)
         {
             _hiddenForFullscreen = hide;
+            UpdateLiquid();
+            if (!hide) Native.KeepOnTop(_hwnd);
             DebugLog(hide ? "hidden: full-screen window " + Native.LastFullscreenWhy : "shown again");
         }
         Pill.Visibility = hide ? Visibility.Hidden : Visibility.Visible;
@@ -1216,10 +1229,16 @@ public partial class IslandWindow : Window
     /// <summary>Starts or stops listening to the music for the liquid edge.</summary>
     private void UpdateLiquid()
     {
-        bool want = _settings.LiquidEdge && _media.HasMedia && _media.IsPlaying;
-        if (want && !_spectrum.Running) _spectrum.Start();
-        if (want) { _liquid ??= new float[SpectrumService.Bands]; EnsureLiquidTimer(); }
-        if (!want && _spectrum.Running) _spectrum.Stop();   // the timer eases the edge back to flat, then stops
+        // not while a game / video is full screen: the island is hidden, nobody sees the waves — no listening, no drawing
+        bool want = _settings.LiquidEdge && _media.HasMedia && _media.IsPlaying && !_hiddenForFullscreen;
+        // starting / stopping the sound capture talks to Windows' audio (can take a moment): off the UI thread
+        if (want != _spectrum.Running && Interlocked.Exchange(ref _followBusy, 1) == 0)
+            _ = Task.Run(() =>
+            {
+                try { if (want) _spectrum.Start(); else _spectrum.Stop(); }
+                finally { Interlocked.Exchange(ref _followBusy, 0); }
+            });
+        if (want) { _liquid ??= new float[SpectrumService.Bands]; EnsureLiquidTimer(); }      // the timer eases the edge back to flat, then stops
     }
 
     /// <summary>Cursor just under the pill → the liquid reaches for it.</summary>
@@ -1767,8 +1786,6 @@ public partial class IslandWindow : Window
         ArtBox.Background = brush ?? (Brush)empty;
         ArtBoxC.Background = brush ?? (Brush)empty;
         ArtPlaceholder.Visibility = ArtPlaceholderC.Visibility = brush == null ? Visibility.Visible : Visibility.Collapsed;
-        MusicGlow.Fill = SoftArt(_media.Art, 14);
-        MirrorLeft.Fill = MirrorRight.Fill = SoftArt(_media.Art, 16);
         ApplyPlayerStyle(brush != null);
         ProgressFill.Background = ProgressFillC.Background = new SolidColorBrush(brush == null ? Colors.White : _accent);
         UpdateProgress();
@@ -1786,6 +1803,9 @@ public partial class IslandWindow : Window
         CompactLayout.Visibility = mode == "Mirror" ? Visibility.Collapsed : Visibility.Visible;
         MusicGlow.Visibility = hasArt && mode != "Compact" ? Visibility.Visible : Visibility.Collapsed;
         MusicGlow.Opacity = mode == "Fill" ? 1 : 0.35;
+        // the blurred covers are made only for the style that shows them (each is a small blur, once per song)
+        MusicGlow.Fill = hasArt && mode != "Compact" ? SoftArt(_media.Art, 14) : null;
+        MirrorLeft.Fill = MirrorRight.Fill = hasArt && mode == "Mirror" ? SoftArt(_media.Art, 16) : null;
         MusicShade.Fill = new SolidColorBrush(mode == "Fill" && hasArt ? Color.FromArgb(0x70, 0, 0, 0) : Colors.Transparent);
         if (_settings.Lyrics && _lyrics == null && _media.HasMedia) { _lyricsKey = null; LoadLyrics(); }
         ShowLyrics();
@@ -2423,7 +2443,7 @@ public partial class IslandWindow : Window
         // The taskbar is also "always on top": when you click it, it jumps over the island
         // (worst with a top taskbar and a pinned island). Put the island back above it.
         var fg = Native.GetForegroundWindow();
-        if (!CaptureOverlay.IsOpen && (Native.ForegroundIsTaskbar() || (fg != _lastFg && fg != _hwnd)))
+        if (!CaptureOverlay.IsOpen && !_hiddenForFullscreen && (Native.ForegroundIsTaskbar() || (fg != _lastFg && fg != _hwnd)))
             Native.KeepOnTop(_hwnd);
         _lastFg = fg;
 

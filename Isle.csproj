@@ -10,7 +10,7 @@
     <AssemblyName>Isle</AssemblyName>
     <RootNamespace>Isle</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>0.5.4</Version>
+    <Version>0.5.5</Version>
     <!-- lighter at runtime: one GC thread instead of a background one, only the languages we ship -->
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
     <TieredPGO>true</TieredPGO>
