@@ -1,0 +1,699 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
+using System.Windows.Shapes;
+using Isle.Core;
+using Isle.Services;
+
+namespace Isle;
+
+/// <summary>Calendar, device batteries, focus mode, album colours and updates.</summary>
+public partial class IslandWindow
+{
+    private readonly CalendarService _calendar = new();
+    private readonly DeviceBatteryService _batteries = new();
+    private readonly UpdateService _updates = new();
+    private readonly HashSet<string> _calFired = new();
+    private readonly HashSet<string> _lowWarned = new();
+    private HashSet<string> _knownDevices;
+    private DateTime _calDay = DateTime.Today;
+    private bool _scanning;
+
+    public CalendarService Calendar => _calendar;
+    public UpdateService Updates => _updates;
+
+    private void InitFeatures()
+    {
+        _calendar.Changed += () => Dispatcher.InvokeAsync(() => { RenderCalendar(); UpdateCompact(); });
+        _ = _calendar.RefreshAsync(_settings.Calendars);
+        _ = ScanDevicesAsync();
+        Dispatcher.InvokeAsync(async () => { await Task.Delay(TimeSpan.FromSeconds(25)); await CheckUpdatesAsync(false); });
+    }
+
+    /// <summary>Every second, from OnTick.</summary>
+    private void FeaturesTick(long secs)
+    {
+        if (secs % 900 == 0 && _settings.Calendars.Count > 0) _ = _calendar.RefreshAsync(_settings.Calendars);
+        if (secs % 60 == 30) _ = ScanDevicesAsync();
+        if (secs % (6 * 3600) == 0 && secs > 0) _ = CheckUpdatesAsync(false);
+        CalendarCards();
+        FocusTick();
+        if (TabCalendar.IsChecked == true && _expanded && secs % 30 == 0) RenderCalendar();
+    }
+
+    // =====================================================================
+    //  Calendar
+    // =====================================================================
+
+    public void ReloadCalendar() => _ = _calendar.RefreshAsync(_settings.Calendars);
+
+    private void CalendarCards()
+    {
+        var now = DateTime.Now;
+        foreach (var e in _calendar.Events)
+        {
+            int lead = e.Reminder ?? _settings.CalendarLead;
+            if (lead < 0 || (lead == 0 && e.Reminder == null)) continue;
+            if (e.AllDay || e.Start < now.AddMinutes(-2) || e.Start > now.AddMinutes(lead)) continue;
+            bool starting = e.Start <= now.AddSeconds(30);
+            var key = e.Key + (starting ? "|now" : "|soon");
+            if (!_calFired.Add(key)) continue;
+            if (!starting && _calFired.Contains(e.Key + "|now")) continue;
+            int mins = (int)Math.Ceiling((e.Start - now).TotalMinutes);
+            var card = new AlertData
+            {
+                Kind = "calendar",
+                Title = e.Title,
+                Sub = (starting ? L("Starting now") : string.Format(L("In {0} min"), mins)) + " · " + TimeRange(e)
+                      + (string.IsNullOrEmpty(e.Location) || e.Link != null ? "" : " · " + e.Location)
+            };
+            if (e.Link != null)
+            {
+                var link = e.Link;
+                card.Actions.Add((L("Join"), null, true, () => { OpenUrl(link); DismissCard(card); }));
+            }
+            card.Actions.Add((null, "", false, () => DismissCard(card)));
+            ShowCard(card, starting ? 20 : 14);
+            if (starting) System.Media.SystemSounds.Asterisk.Play();
+        }
+    }
+
+    private static void OpenUrl(string url)
+    {
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
+    }
+
+    private string TimeRange(CalEvent e)
+    {
+        if (e.AllDay) return L("All day");
+        string f = Use12h ? "h:mm tt" : "HH:mm";
+        return e.End > e.Start ? $"{e.Start.ToString(f)} – {e.End.ToString(f)}" : e.Start.ToString(f);
+    }
+
+    /// <summary>"Standup · 12 min" for the idle pill, or null.</summary>
+    private (string Text, CalEvent Ev)? CalendarHint()
+    {
+        if (!_settings.NextEventInPill) return null;
+        var now = DateTime.Now;
+        var e = _calendar.Next(now);
+        if (e == null || e.Start > now.AddMinutes(15) || e.Start < now.AddMinutes(-5)) return null;
+        int m = (int)Math.Ceiling((e.Start - now).TotalMinutes);
+        var when = m <= 0 ? L("now") : $"{m} {L("min")}";
+        var t = e.Title.Length > 26 ? e.Title[..26] + "…" : e.Title;
+        return ($"{t} · {when}", e);
+    }
+
+    private void CalPrev_Click(object sender, RoutedEventArgs e) { _calDay = new DateTime(_calDay.Year, _calDay.Month, 1).AddMonths(-1); RenderCalendar(); }
+    private void CalNext_Click(object sender, RoutedEventArgs e) { _calDay = new DateTime(_calDay.Year, _calDay.Month, 1).AddMonths(1); RenderCalendar(); }
+    private void CalToday_Click(object sender, RoutedEventArgs e) { _calDay = DateTime.Today; RenderCalendar(); }
+    private void CalConnect_Click(object sender, RoutedEventArgs e) => OpenSettings("Calendar");
+
+    /// <summary>Month grid on the left, the chosen day and the days after it on the right.</summary>
+    private void RenderCalendar()
+    {
+        if (PageCalendar == null) return;
+        var culture = Loc.Culture;
+        CalMonth.Text = culture.TextInfo.ToTitleCase(_calDay.ToString("MMMM yyyy", culture));
+
+        CalGrid.Children.Clear();
+        int firstDow = (int)culture.DateTimeFormat.FirstDayOfWeek;
+        for (int i = 0; i < 7; i++)
+        {
+            var name = culture.DateTimeFormat.AbbreviatedDayNames[(firstDow + i) % 7];
+            CalGrid.Children.Add(new TextBlock { Text = name.Length > 2 ? name[..2] : name, FontSize = 10.5, Foreground = (Brush)FindResource("FgDim"),
+                                                 HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 4) });
+        }
+        var first = new DateTime(_calDay.Year, _calDay.Month, 1);
+        int lead = ((int)first.DayOfWeek - firstDow + 7) % 7;
+        var start = first.AddDays(-lead);
+        for (int i = 0; i < 42; i++)
+        {
+            var d = start.AddDays(i);
+            bool inMonth = d.Month == _calDay.Month, today = d == DateTime.Today, sel = d == _calDay.Date;
+            var dots = _calendar.On(d).Select(x => x.Color).Distinct().Take(3).ToList();
+            var cell = new Grid { Height = 25, Cursor = Cursors.Hand, Background = Brushes.Transparent };
+            cell.Children.Add(new Border
+            {
+                Width = 23, Height = 23, CornerRadius = new CornerRadius(11.5),
+                Background = today ? new SolidColorBrush(Color.FromRgb(0xFF, 0x45, 0x3A)) : sel ? (Brush)FindResource("Ink26") : Brushes.Transparent
+            });
+            cell.Children.Add(new TextBlock
+            {
+                Text = d.Day.ToString(), FontSize = 11.5, FontWeight = today || sel ? FontWeights.SemiBold : FontWeights.Normal,
+                Foreground = today ? Brushes.White : inMonth ? (Brush)FindResource("Fg") : (Brush)FindResource("Ink38"),
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 0, 2)
+            });
+            if (dots.Count > 0)
+            {
+                var sp = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom };
+                foreach (var c in dots) sp.Children.Add(new Ellipse { Width = 3.5, Height = 3.5, Fill = new SolidColorBrush(c), Margin = new Thickness(0.8, 0, 0.8, 0) });
+                cell.Children.Add(sp);
+            }
+            var dd = d;
+            cell.MouseLeftButtonUp += (_, _) => { _calDay = dd; RenderCalendar(); };
+            CalGrid.Children.Add(cell);
+        }
+
+        // agenda: the chosen day, then the next days that have something
+        CalList.Children.Clear();
+        CalStatus.Text = _calendar.Error != null ? "⚠ " + _calendar.Error
+                       : _settings.Calendars.Count == 0 ? L("Plans made in Isle")
+                       : _calendar.LastSync == default ? L("Loading…")
+                       : L("Updated") + " " + _calendar.LastSync.ToString(Use12h ? "h:mm tt" : "HH:mm");
+
+        int shownDays = 0, rows = 0;
+        for (int k = 0; k < 45 && shownDays < 8; k++)
+        {
+            var day = _calDay.Date.AddDays(k);
+            var evs = _calendar.On(day).OrderBy(x => !x.AllDay).ThenBy(x => x.Start).ToList();
+            if (evs.Count == 0 && k > 0) continue;
+            shownDays++;
+            rows += evs.Count;
+            string label = day == DateTime.Today ? L("Today") : day == DateTime.Today.AddDays(1) ? L("Tomorrow")
+                         : culture.TextInfo.ToTitleCase(day.ToString("dddd, d MMMM", culture));
+            var head = new DockPanel { Margin = new Thickness(2, CalList.Children.Count == 0 ? 0 : 10, 0, 5) };
+            var plus = new Button { Style = (Style)FindResource("GlyphButton"), Content = "\uE710", FontSize = 9, Padding = new Thickness(6, 3, 6, 3), ToolTip = L("New plan") };
+            var dd = day;
+            plus.Click += (_, _) => OpenEditor(NewPlan(dd), true);
+            DockPanel.SetDock(plus, Dock.Right);
+            head.Children.Add(plus);
+            head.Children.Add(new TextBlock { Text = label, FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = (Brush)FindResource("FgDim"), VerticalAlignment = VerticalAlignment.Center });
+            CalList.Children.Add(head);
+            if (evs.Count == 0)
+                CalList.Children.Add(new TextBlock { Text = L("Nothing planned"), FontSize = 12, Foreground = (Brush)FindResource("Ink80"), Margin = new Thickness(2, 0, 0, 0) });
+            foreach (var ev in evs) CalList.Children.Add(EventRow(ev));
+        }
+        CalEmpty.Visibility = _calendar.Events.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        CalScroll.Visibility = _calendar.Events.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    // ---------- making plans ----------
+
+    private LocalEvent NewPlan(DateTime day)
+    {
+        var start = day.Date == DateTime.Today
+            ? DateTime.Today.AddHours(Math.Min(22, DateTime.Now.Hour + 1))
+            : day.Date.AddHours(9);
+        return new LocalEvent { Start = start, End = start.AddHours(1), Color = "#FF9F0A" };
+    }
+
+    private void CalNew_Click(object sender, RoutedEventArgs e)
+    {
+        if (CalQuick.Text.Trim().Length > 0) { CalQuickAdd(openEditor: true); return; }
+        OpenEditor(NewPlan(_calDay), true);
+    }
+
+    private void CalQuick_KeyDown(object sender, KeyEventArgs e)
+    {
+        CalQuickHint.Visibility = Visibility.Collapsed;
+        if (e.Key == Key.Enter) { CalQuickAdd(openEditor: Keyboard.Modifiers == ModifierKeys.Shift); e.Handled = true; }
+        if (e.Key == Key.Escape) { CalQuick.Text = ""; CalQuickHint.Visibility = Visibility.Visible; }
+    }
+
+    private void CalQuickAdd(bool openEditor)
+    {
+        var text = CalQuick.Text.Trim();
+        if (text.Length == 0) return;
+        var ev = CalendarService.ParseQuick(text, _calDay);
+        CalQuick.Text = "";
+        CalQuickHint.Visibility = Visibility.Visible;
+        if (openEditor) { OpenEditor(ev, true); return; }
+        _calendar.Local.Add(ev);
+        _calendar.SaveLocal();
+        _calDay = ev.Start.Date;
+        RenderCalendar();
+        Alert("calendar", ev.Title, ev.Start.ToString(ev.AllDay ? "ddd d MMM" : (Use12h ? "ddd d MMM, h:mm tt" : "ddd d MMM, HH:mm"), Loc.Culture), 3);
+    }
+
+    private static readonly string[] PlanColors = { "#FF9F0A", "#FF453A", "#FF375F", "#BF5AF2", "#0A84FF", "#64D2FF", "#30D158", "#8E8E93" };
+
+    /// <summary>The plan editor over the agenda: title, day, time, repeat, reminder, colour, place and notes.</summary>
+    private void OpenEditor(LocalEvent ev, bool isNew, DateTime? occurrence = null)
+    {
+        var body = CalEditorBody;
+        body.Children.Clear();
+        CalEditor.Visibility = Visibility.Visible;
+
+        // a working copy; the plan changes only on Save
+        var e = new LocalEvent
+        {
+            Id = ev.Id, Title = ev.Title, Start = ev.Start, End = ev.End, AllDay = ev.AllDay, Color = ev.Color, Repeat = ev.Repeat ?? "",
+            RepeatUntil = ev.RepeatUntil, Skip = ev.Skip.ToList(), Reminder = ev.Reminder, Location = ev.Location, Notes = ev.Notes
+        };
+        var tbStyle = (Style)FindResource("IsleTextBox");
+        Brush field = (Brush)FindResource("Ink14");
+        TextBox Box(string text, string hint, double h = double.NaN) => new TextBox
+        {
+            Style = tbStyle, Background = field, Text = text ?? "", FontSize = 12.5, Height = h, ToolTip = L(hint),
+            AcceptsReturn = !double.IsNaN(h), TextWrapping = double.IsNaN(h) ? TextWrapping.NoWrap : TextWrapping.Wrap,
+            VerticalContentAlignment = double.IsNaN(h) ? VerticalAlignment.Center : VerticalAlignment.Top
+        };
+        FrameworkElement Label(string t) => new TextBlock { Text = L(t), FontSize = 11, Foreground = (Brush)FindResource("FgDim"), Margin = new Thickness(2, 8, 0, 4) };
+        FrameworkElement Segs((string Label, string Value)[] opts, Func<string> get, Action<string> set)
+        {
+            var sp = new WrapPanel();
+            string group = "ce" + Guid.NewGuid().ToString("N")[..6];
+            foreach (var (l, v) in opts)
+            {
+                var rb = new RadioButton { Style = (Style)FindResource("Seg"), GroupName = group, Content = L(l), IsChecked = get() == v, FontSize = 11.5 };
+                var vv = v;
+                rb.Checked += (_, _) => set(vv);
+                sp.Children.Add(rb);
+            }
+            return new Border { Background = field, CornerRadius = new CornerRadius(9), Padding = new Thickness(2), Child = sp, HorizontalAlignment = HorizontalAlignment.Left };
+        }
+
+        // title
+        var head = new DockPanel();
+        var close = new Button { Style = (Style)FindResource("GlyphButton"), Content = "\uE711", FontSize = 9, Padding = new Thickness(7, 5, 7, 5) };
+        close.Click += (_, _) => CalEditor.Visibility = Visibility.Collapsed;
+        DockPanel.SetDock(close, Dock.Right);
+        head.Children.Add(close);
+        head.Children.Add(new TextBlock { Text = L(isNew ? "New plan" : "Edit plan"), FontSize = 14, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
+        body.Children.Add(head);
+        var title = Box(e.Title, "Title");
+        title.Margin = new Thickness(0, 8, 0, 0);
+        body.Children.Add(title);
+
+        // day: ‹ Monday, 2 December ›  · all day
+        body.Children.Add(Label("When"));
+        var dayRow = new DockPanel();
+        var allDay = new CheckBox { Style = (Style)FindResource("Switch"), IsChecked = e.AllDay, VerticalAlignment = VerticalAlignment.Center };
+        var allDayLabel = new TextBlock { Text = L("All day"), FontSize = 12, Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
+        DockPanel.SetDock(allDay, Dock.Right); DockPanel.SetDock(allDayLabel, Dock.Right);
+        dayRow.Children.Add(allDay); dayRow.Children.Add(allDayLabel);
+        var dayText = new TextBlock { FontSize = 12.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 6, 0), MinWidth = 150, TextAlignment = TextAlignment.Center };
+        void ShowDay() => dayText.Text = Loc.Culture.TextInfo.ToTitleCase(e.Start.ToString("ddd, d MMMM yyyy", Loc.Culture));
+        Button Arrow(string g, int days) {
+            var bt = new Button { Style = (Style)FindResource("GlyphButton"), Content = g, FontSize = 9, Padding = new Thickness(7, 5, 7, 5), Background = field };
+            bt.Click += (_, _) => { e.Start = e.Start.AddDays(days); e.End = e.End.AddDays(days); ShowDay(); };
+            return bt;
+        }
+        var dayPick = new StackPanel { Orientation = Orientation.Horizontal };
+        dayPick.Children.Add(Arrow("\uE76B", -1)); dayPick.Children.Add(dayText); dayPick.Children.Add(Arrow("\uE76C", 1));
+        dayRow.Children.Add(dayPick);
+        body.Children.Add(dayRow);
+        ShowDay();
+
+        // time: 18:00 – 19:30
+        string fmt = "HH:mm";
+        var from = Box(e.Start.ToString(fmt), "Start, e.g. 18:00"); from.Width = 70;
+        var to = Box(e.End.ToString(fmt), "End, e.g. 19:30"); to.Width = 70;
+        var timeRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
+        timeRow.Children.Add(from);
+        timeRow.Children.Add(new TextBlock { Text = "–", Margin = new Thickness(8, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center });
+        timeRow.Children.Add(to);
+        var durHint = new TextBlock { FontSize = 11, Foreground = (Brush)FindResource("FgDim"), Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        timeRow.Children.Add(durHint);
+        body.Children.Add(timeRow);
+        void SyncAllDay() => timeRow.Visibility = allDay.IsChecked == true ? Visibility.Collapsed : Visibility.Visible;
+        allDay.Click += (_, _) => SyncAllDay();
+        SyncAllDay();
+        static bool ParseTime(string t, out TimeSpan ts)
+        {
+            ts = default;
+            t = t.Trim().Replace('.', ':').Replace('h', ':');
+            if (t.EndsWith(':')) t += "00";
+            if (!t.Contains(':') && int.TryParse(t, out var hh) && hh is >= 0 and < 24) { ts = new TimeSpan(hh, 0, 0); return true; }
+            return TimeSpan.TryParse(t, out ts) && ts >= TimeSpan.Zero && ts < TimeSpan.FromDays(1);
+        }
+        void Dur()
+        {
+            if (ParseTime(from.Text, out var a) && ParseTime(to.Text, out var b))
+            {
+                var d = b > a ? b - a : b + TimeSpan.FromDays(1) - a;
+                durHint.Text = d.TotalMinutes < 60 ? $"{d.TotalMinutes:0} {L("min")}" : $"{d.TotalHours:0.#} h";
+            }
+            else durHint.Text = "";
+        }
+        from.TextChanged += (_, _) => Dur(); to.TextChanged += (_, _) => Dur(); Dur();
+
+        body.Children.Add(Label("Repeat"));
+        body.Children.Add(Segs(new[] { ("Never", ""), ("Daily", "daily"), ("Weekdays", "weekdays"), ("Weekly", "weekly"), ("Monthly", "monthly"), ("Yearly", "yearly") },
+                               () => e.Repeat ?? "", v => e.Repeat = v));
+
+        body.Children.Add(Label("Reminder"));
+        string Rem() => e.Reminder == null ? "def" : e.Reminder.Value.ToString();
+        body.Children.Add(Segs(new[] { ("Default", "def"), ("None", "-1"), ("At start", "0"), ("10 min", "10"), ("30 min", "30"), ("1 h", "60"), ("1 day", "1440") },
+                               Rem, v => e.Reminder = v == "def" ? null : int.Parse(v)));
+
+        body.Children.Add(Label("Colour"));
+        var colors = new StackPanel { Orientation = Orientation.Horizontal };
+        void PaintColors()
+        {
+            colors.Children.Clear();
+            foreach (var c in PlanColors)
+            {
+                var col = (Color)ColorConverter.ConvertFromString(c);
+                var dot = new Border { Width = 20, Height = 20, CornerRadius = new CornerRadius(10), Margin = new Thickness(0, 0, 7, 0), Cursor = Cursors.Hand,
+                                       Background = new SolidColorBrush(col),
+                                       BorderBrush = (Brush)FindResource("Ink"), BorderThickness = new Thickness(string.Equals(e.Color, c, StringComparison.OrdinalIgnoreCase) ? 2 : 0) };
+                var cc = c;
+                dot.MouseLeftButtonUp += (_, _) => { e.Color = cc; PaintColors(); };
+                colors.Children.Add(dot);
+            }
+        }
+        PaintColors();
+        body.Children.Add(colors);
+
+        body.Children.Add(Label("Place or link"));
+        var loc = Box(e.Location, "Address, or a Meet / Zoom / Teams link");
+        body.Children.Add(loc);
+        body.Children.Add(Label("Notes"));
+        var notes = Box(e.Notes, "Notes", 52);
+        body.Children.Add(notes);
+
+        // buttons
+        var buttons = new WrapPanel { Margin = new Thickness(0, 12, 0, 2) };
+        Button Btn(string text, bool primary, Action act, Brush bg = null)
+        {
+            var bt = new Button { Style = (Style)FindResource("IsleButton"), Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(0, 0, 6, 6),
+                                  Background = bg ?? (Brush)FindResource(primary ? "Ink" : "Ink1A"),
+                                  Content = new TextBlock { Text = L(text), FontSize = 12, FontWeight = FontWeights.SemiBold,
+                                                            Foreground = bg != null ? Brushes.White : (Brush)FindResource(primary ? "InkInv" : "Ink") } };
+            bt.Click += (_, _) => act();
+            return bt;
+        }
+        buttons.Children.Add(Btn("Save", true, () =>
+        {
+            e.Title = title.Text.Trim().Length > 0 ? title.Text.Trim() : L("Plan");
+            e.AllDay = allDay.IsChecked == true;
+            if (e.AllDay) { e.Start = e.Start.Date; e.End = e.Start.AddDays(1); }
+            else
+            {
+                if (!ParseTime(from.Text, out var a)) { from.Focus(); return; }
+                if (!ParseTime(to.Text, out var b)) b = a + TimeSpan.FromHours(1);
+                e.Start = e.Start.Date + a;
+                e.End = e.Start.Date + b;
+                if (e.End <= e.Start) e.End = e.End.AddDays(1);       // past midnight
+            }
+            e.Location = loc.Text.Trim();
+            e.Notes = notes.Text.Trim();
+            var existing = _calendar.FindLocal(e.Id);
+            if (existing != null) _calendar.Local[_calendar.Local.IndexOf(existing)] = e;
+            else _calendar.Local.Add(e);
+            _calendar.SaveLocal();
+            CalEditor.Visibility = Visibility.Collapsed;
+            _calDay = e.Start.Date;
+            RenderCalendar();
+        }));
+        if (!isNew)
+        {
+            var red = new SolidColorBrush(Color.FromRgb(0xFF, 0x45, 0x3A));
+            if (!string.IsNullOrEmpty(ev.Repeat) && occurrence != null)
+                buttons.Children.Add(Btn("Delete this day", false, () =>
+                {
+                    ev.Skip.Add(occurrence.Value.Date);
+                    _calendar.SaveLocal();
+                    CalEditor.Visibility = Visibility.Collapsed;
+                    RenderCalendar();
+                }));
+            buttons.Children.Add(Btn(string.IsNullOrEmpty(ev.Repeat) ? "Delete" : "Delete all", false, () =>
+            {
+                _calendar.Local.RemoveAll(x => x.Id == ev.Id);
+                _calendar.SaveLocal();
+                CalEditor.Visibility = Visibility.Collapsed;
+                RenderCalendar();
+            }, red));
+        }
+        buttons.Children.Add(Btn("Cancel", false, () => CalEditor.Visibility = Visibility.Collapsed));
+        body.Children.Add(buttons);
+
+        Dispatcher.InvokeAsync(() => { Activate(); title.Focus(); title.SelectAll(); }, System.Windows.Threading.DispatcherPriority.Input);
+    }
+
+    private FrameworkElement EventRow(CalEvent ev)
+    {
+        bool now = !ev.AllDay && ev.Start <= DateTime.Now && ev.End > DateTime.Now;
+        bool past = ev.End <= DateTime.Now && !ev.AllDay;
+        var g = new Grid { Margin = new Thickness(0, 0, 0, 5), Opacity = past ? 0.5 : 1, Background = Brushes.Transparent,
+                           Cursor = ev.Editable ? Cursors.Hand : Cursors.Arrow, ToolTip = ev.Editable ? null : ev.Calendar };
+        if (ev.Editable)
+            g.MouseLeftButtonUp += (_, _) => { if (_calendar.FindLocal(ev.LocalId) is { } le) OpenEditor(le, false, ev.Start); };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var bg = new Border { CornerRadius = new CornerRadius(10), Background = now ? new SolidColorBrush(Color.FromArgb(0x33, ev.Color.R, ev.Color.G, ev.Color.B)) : (Brush)FindResource("Card"), Padding = new Thickness(0) };
+        Grid.SetColumnSpan(bg, 3);
+        g.Children.Add(bg);
+        g.Children.Add(new Border { Width = 3.5, CornerRadius = new CornerRadius(2), Background = new SolidColorBrush(ev.Color), Margin = new Thickness(8, 8, 0, 8) });
+        var text = new StackPanel { Margin = new Thickness(10, 7, 8, 7) };
+        text.Children.Add(new TextBlock { Text = ev.Title, FontSize = 12.5, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+        var sub = TimeRange(ev) + (string.IsNullOrEmpty(ev.Location) || ev.Location.StartsWith("http") ? "" : " · " + ev.Location);
+        text.Children.Add(new TextBlock { Text = sub, FontSize = 11, Foreground = (Brush)FindResource("FgDim"), TextTrimming = TextTrimming.CharacterEllipsis });
+        Grid.SetColumn(text, 1);
+        g.Children.Add(text);
+        if (ev.Link != null && !past)
+        {
+            var b = new Button { Style = (Style)FindResource("IsleButton"), Background = (Brush)FindResource(now ? "Ink" : "Ink1A"), Padding = new Thickness(12, 4, 12, 4),
+                                 Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center,
+                                 Content = new TextBlock { Text = L("Join"), FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = (Brush)FindResource(now ? "InkInv" : "Ink") } };
+            var link = ev.Link;
+            b.Click += (_, _) => OpenUrl(link);
+            Grid.SetColumn(b, 2);
+            g.Children.Add(b);
+        }
+        return g;
+    }
+
+    // =====================================================================
+    //  Device batteries
+    // =====================================================================
+
+    private async Task ScanDevicesAsync()
+    {
+        if (!_settings.DeviceBatteries || _scanning) return;
+        _scanning = true;
+        try
+        {
+            var list = await _batteries.ScanAsync();
+            var keys = list.Select(d => d.Key).ToHashSet();
+            if (_knownDevices != null)
+                foreach (var d in list.Where(d => !_knownDevices.Contains(d.Key) && d.Kind == "gamepad"))
+                    ShowCard(new AlertData { Kind = "device", Title = d.Name, Sub = L("Connected") + (d.Percent is { } p ? $" · {p}%" : "") }, 4);
+            foreach (var d in list)
+            {
+                if (d.Percent is <= 15 && !d.Charging && _lowWarned.Add(d.Key))
+                    ShowCard(new AlertData { Kind = "warn", Title = d.Name, Sub = string.Format(L("Battery low · {0}%"), d.Percent) }, 8);
+                if (d.Percent is > 30 || d.Charging) _lowWarned.Remove(d.Key);
+            }
+            _knownDevices = keys;
+            DevicesList.ItemsSource = list;
+            DevicesRow.Visibility = list.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (_expanded && TabControl.IsChecked == true) AnimateSize(ExpandedW, TabHeight(), 250);
+            UpdateCompact();
+        }
+        catch (Exception ex) { App.Log(ex); }
+        finally { _scanning = false; }
+    }
+
+    /// <summary>The controller shown in the idle pill, if any.</summary>
+    private DeviceBattery PillController() =>
+        _settings.ControllerInPill && _settings.DeviceBatteries ? _batteries.Devices.FirstOrDefault(d => d.Kind == "gamepad") : null;
+
+    // =====================================================================
+    //  Focus (Pomodoro)
+    // =====================================================================
+
+    private string _focusPhase;          // null | "focus" | "break"
+    private DateTime _focusEnd;
+    private TimeSpan _focusTotal;
+    private int _focusRounds;
+
+    private bool Focusing => _focusPhase == "focus";
+
+    public void StartFocus()
+    {
+        _focusPhase = "focus";
+        _focusTotal = TimeSpan.FromMinutes(Math.Clamp(_settings.FocusMinutes, 1, 180));
+        _focusEnd = DateTime.Now + _focusTotal;
+        RefreshFocusTile();
+        Alert("focus", L("Focus"), string.Format(L("{0} min — small cards are muted"), (int)_focusTotal.TotalMinutes), 3);
+    }
+
+    private void StartBreak()
+    {
+        _focusPhase = "break";
+        _focusTotal = TimeSpan.FromMinutes(Math.Clamp(_settings.BreakMinutes, 1, 60));
+        _focusEnd = DateTime.Now + _focusTotal;
+        RefreshFocusTile();
+        UpdateCompact();
+    }
+
+    public void StopFocus()
+    {
+        _focusPhase = null;
+        RefreshFocusTile();
+        UpdateCompact();
+    }
+
+    private void FocusTick()
+    {
+        if (_focusPhase == null) return;
+        if (DateTime.Now < _focusEnd) { if (TabControl.IsChecked == true && _expanded) RefreshFocusTile(); return; }
+        System.Media.SystemSounds.Asterisk.Play();
+        if (_focusPhase == "focus")
+        {
+            _focusRounds++;
+            _focusPhase = "done";
+            var card = new AlertData { Kind = "focus", Title = L("Focus done"), Sub = string.Format(L("Round {0} · time for a {1} min break"), _focusRounds, _settings.BreakMinutes), Sticky = true };
+            card.Actions.Add((L("Break"), null, true, () => { DismissCard(card); StartBreak(); }));
+            card.Actions.Add((null, "", false, () => { DismissCard(card); StopFocus(); }));
+            ShowCard(card);
+        }
+        else if (_focusPhase == "break")
+        {
+            _focusPhase = "done";
+            var card = new AlertData { Kind = "focus", Title = L("Break is over"), Sub = L("Ready for the next round?"), Sticky = true };
+            card.Actions.Add((L("Focus"), null, true, () => { DismissCard(card); StartFocus(); }));
+            card.Actions.Add((null, "", false, () => { DismissCard(card); StopFocus(); }));
+            ShowCard(card);
+        }
+        RefreshFocusTile();
+    }
+
+    /// <summary>While focusing, only things that need you get through.</summary>
+    private bool MutedByFocus(string kind) =>
+        Focusing && _settings.FocusSilence && kind is not ("remind" or "timer" or "calendar" or "focus" or "warn" or "error" or "update");
+
+    private void FocusTile_Click(object sender, RoutedEventArgs e)
+    {
+        if (_focusPhase is "focus" or "break") StopFocus(); else StartFocus();
+    }
+
+    private void RefreshFocusTile()
+    {
+        if (FocusTile == null) return;
+        bool on = _focusPhase is "focus" or "break";
+        FocusIconBg.Background = on ? new SolidColorBrush(_focusPhase == "break" ? Color.FromRgb(0x30, 0xD1, 0x58) : Color.FromRgb(0xFF, 0x6B, 0x5B))
+                                    : (Brush)FindResource("CardHover");
+        FocusTitle.Text = _focusPhase == "break" ? L("Break") : L("Focus");
+        FocusState.Text = on ? FocusLeft() + " " + L("left") : $"{_settings.FocusMinutes} {L("min")}";
+    }
+
+    private string FocusLeft()
+    {
+        var left = _focusEnd - DateTime.Now;
+        if (left < TimeSpan.Zero) left = TimeSpan.Zero;
+        return left.TotalHours >= 1 ? left.ToString(@"h\:mm\:ss") : left.ToString(@"m\:ss");
+    }
+
+    private double FocusFraction => _focusTotal.TotalSeconds <= 0 ? 0 : Math.Clamp(1 - (_focusEnd - DateTime.Now).TotalSeconds / _focusTotal.TotalSeconds, 0, 1);
+
+    // =====================================================================
+    //  Album colours: the pill glows in the cover's colour while music plays
+    // =====================================================================
+
+    private bool _tinted;
+    private Color _tintColor;
+
+    private void ApplyAlbumTint()
+    {
+        bool on = _settings.AlbumColors && _settings.MediaPlayer && _media.HasMedia && _media.IsPlaying && _artBrush != null;
+        if (on == _tinted && (!on || _tintColor == _accent)) return;
+        _tinted = on;
+        _tintColor = _accent;
+        if (NotchShape.Effect is not DropShadowEffect fx || fx.IsFrozen) NotchShape.Effect = fx = new DropShadowEffect { Direction = 270 };
+        var dur = TimeSpan.FromMilliseconds(600);
+        fx.BeginAnimation(DropShadowEffect.ColorProperty, new ColorAnimation(on ? _accent : Colors.Black, dur));
+        fx.BeginAnimation(DropShadowEffect.OpacityProperty, new DoubleAnimation(on ? 0.85 : 0.45, dur));
+        fx.BeginAnimation(DropShadowEffect.BlurRadiusProperty, new DoubleAnimation(on ? 22 : 16, dur));
+        fx.BeginAnimation(DropShadowEffect.ShadowDepthProperty, new DoubleAnimation(on ? 2 : 3, dur));
+
+        // a faint wash of the cover colour along the bottom of the pill
+        var baseFill = (Brush)Resources["IslandFill"];
+        if (on && baseFill is SolidColorBrush sb)
+        {
+            var c = sb.Color;
+            Color Mix(double k) => Color.FromArgb(c.A, (byte)(c.R + (_accent.R - c.R) * k), (byte)(c.G + (_accent.G - c.G) * k), (byte)(c.B + (_accent.B - c.B) * k));
+            var lg = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1), MappingMode = BrushMappingMode.RelativeToBoundingBox };
+            lg.GradientStops.Add(new GradientStop(c, 0));
+            lg.GradientStops.Add(new GradientStop(c, 0.55));
+            lg.GradientStops.Add(new GradientStop(Mix(0.22), 1));
+            lg.Freeze();
+            NotchShape.Fill = lg;
+        }
+        else NotchShape.Fill = baseFill;
+    }
+
+    // =====================================================================
+    //  Panel look: width, roundness, card contrast, tab labels, header
+    // =====================================================================
+
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Border, object> _origRadius = new();
+    private readonly Dictionary<TextBlock, System.Windows.Data.BindingBase> _tabLabelBindings = new();
+
+    private void ApplyPanelLook()
+    {
+        if (Expanded == null || _settings == null) return;
+        Expanded.Width = ExpandedW - 48;
+
+        // card roundness: scale every rounded block of the panel from its built-in radius
+        double k = Math.Clamp(_settings.CardRoundness, 0.2, 1.6);
+        foreach (var b in LogicalBorders(Expanded))
+        {
+            var orig = (CornerRadius)_origRadius.GetValue(b, x => x.CornerRadius);
+            b.CornerRadius = new CornerRadius(orig.TopLeft * k, orig.TopRight * k, orig.BottomRight * k, orig.BottomLeft * k);
+        }
+
+        // tab labels: only the open tab (like Island), on every tab, or icons only
+        foreach (var rb in new[] { TabHome, TabClip, TabShelf, TabText, TabNotes, TabWeather, TabCalendar, TabControl })
+        {
+            if (rb.Content is not StackPanel sp || sp.Children.Count < 2 || sp.Children[1] is not TextBlock label) continue;
+            if (!_tabLabelBindings.ContainsKey(label))
+                _tabLabelBindings[label] = System.Windows.Data.BindingOperations.GetBindingBase(label, VisibilityProperty);
+            switch (_settings.TabLabels)
+            {
+                case "All": System.Windows.Data.BindingOperations.ClearBinding(label, VisibilityProperty); label.Visibility = Visibility.Visible; break;
+                case "None": System.Windows.Data.BindingOperations.ClearBinding(label, VisibilityProperty); label.Visibility = Visibility.Collapsed; break;
+                default:
+                    if (_tabLabelBindings[label] is { } bind) label.SetBinding(VisibilityProperty, bind);
+                    break;
+            }
+        }
+
+        HeaderClock.Visibility = _settings.HeaderClock ? Visibility.Visible : Visibility.Collapsed;
+        PrivacyBox.Visibility = _settings.HeaderPrivacy ? Visibility.Visible : Visibility.Collapsed;
+        if (_expanded) { AnimateSize(ExpandedW, TabHeight(), 250); UpdateNotchGeometry(); }
+    }
+
+    private static IEnumerable<Border> LogicalBorders(DependencyObject root)
+    {
+        foreach (var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
+        {
+            if (child is Border b && b.CornerRadius.TopLeft > 0) yield return b;
+            foreach (var x in LogicalBorders(child)) yield return x;
+        }
+    }
+
+    // =====================================================================
+    //  Updates
+    // =====================================================================
+
+    public async Task CheckUpdatesAsync(bool manual)
+    {
+        if (!manual && !_settings.AutoUpdate) return;
+        bool newer = await _updates.CheckAsync(_settings.UpdateRepo);
+        if (!newer)
+        {
+            if (manual) Alert(_updates.Error == null ? "ok" : "info", _updates.Error == null ? L("Isle is up to date") : L("Can't check for updates"),
+                              _updates.Error == null ? $"{L("Version")} {_updates.Current.ToString(3)}" : L(_updates.Error), 4);
+            return;
+        }
+        var v = _updates.Latest.ToString(3);
+        if (!manual && _settings.SkippedVersion == v) return;
+        var card = new AlertData { Kind = "update", Title = string.Format(L("Isle {0} is out"), v), Sub = L("Update now? Isle restarts in a few seconds."), Sticky = true };
+        card.Actions.Add((L("Update"), null, true, async () =>
+        {
+            DismissCard(card);
+            Alert("download", L("Updating Isle…"), v, 60);
+            if (await _updates.InstallAsync()) Quit();
+            else Alert("error", L("Update failed"), _updates.Error, 6);
+        }));
+        card.Actions.Add((L("Later"), null, false, () => { _settings.SkippedVersion = v; SaveSettings(); DismissCard(card); }));
+        ShowCard(card);
+    }
+}

@@ -1,0 +1,303 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Isle.Core;
+
+public class Settings
+{
+    public int Version { get; set; }                       // for one-off migrations
+
+    // ---- General ----
+    public bool StartWithWindows { get; set; } = false;
+    public bool HideOnFullscreen { get; set; } = true;
+    public double Scale { get; set; } = 1.0;               // 0.8 – 1.5
+    public double CollapsedTransparency { get; set; } = 0; // 0 – 0.8
+    public double ExpandedTransparency { get; set; } = 0;  // 0 – 0.5
+    public int MonitorIndex { get; set; } = -1;            // -1 = primary
+    public int Offset { get; set; } = 0;                   // -100 … 100 (% of half the free space)
+    public bool ClickThrough { get; set; } = false;
+    public double ClickThroughTransparency { get; set; } = 0.55;
+    public string MusicPill { get; set; } = "TitleTime";   // TitleTime (song · clock) | Normal (clock · weather) | Title
+    public List<string> HiddenPlayers { get; set; } = new();
+    public bool ShowClock { get; set; } = true;
+    public bool ShowSeconds { get; set; } = false;
+    public string TimeFormat { get; set; } = "Auto";       // Auto | 24 | 12
+    public bool ShowBattery { get; set; } = true;
+    public int OpenDelayMs { get; set; } = 150;
+    public int CloseDelayMs { get; set; } = 350;
+
+    // ---- Hotkeys ("Ctrl+Alt+I" style, empty = none) ----
+    public Dictionary<string, string> Hotkeys { get; set; } = new()
+    {
+        ["ToggleIsland"] = "Ctrl+Alt+I",
+        ["CommandBar"] = "Alt+Space",
+        ["Clipboard"] = "Ctrl+Alt+V",
+        ["PastePlain"] = "Ctrl+Alt+Shift+V",
+        ["MicMute"] = "Ctrl+Alt+M",
+        ["ClickThrough"] = "",
+        ["NextPillStyle"] = "",
+        ["ScreenshotArea"] = "Ctrl+Alt+S",
+        ["ScreenshotFull"] = "Ctrl+Alt+Shift+S",
+        ["ScreenText"] = "Ctrl+Alt+O",
+        ["QrCode"] = "Ctrl+Alt+Q",
+        ["ColorPicker"] = "Ctrl+Alt+C",
+    };
+
+    // ---- Weather ----
+    public string City { get; set; } = "Geneva";
+    public bool UseFahrenheit { get; set; } = false;       // °F·mph vs °C·m/s
+    public bool TempInPill { get; set; } = true;
+    public bool RainWarning { get; set; } = true;
+
+    // ---- Sound ----
+    public string VolumeDevice { get; set; } = "";         // "" = as in Windows
+    public string MicDevice { get; set; } = "";            // "" = all microphones
+    public bool VolumeControlsPlayer { get; set; } = false;
+
+    // ---- Live events ----
+    public string CardDuration { get; set; } = "Normal";   // Short | Normal | Long
+    public bool VolumeOsd { get; set; } = true;
+    public bool MicCamDots { get; set; } = true;
+    public bool Downloads { get; set; } = true;
+    public string DownloadStyle { get; set; } = "Pill";    // Pill | Icon
+    public string IgnoreFiles { get; set; } = "*.crdownload";
+    public string BatteryCards { get; set; } = "Low";      // Never | Low | Always
+    public int LowBattery { get; set; } = 20;
+    public bool LayoutChange { get; set; } = true;
+    public bool LayoutInPill { get; set; } = false;
+    public bool CapsLock { get; set; } = true;
+    public string DownloadsFolder { get; set; } = "";
+
+    // ---- Clipboard ----
+    public bool ClickPastes { get; set; } = true;
+    public int ClipboardLimit { get; set; } = 200;
+    public string ClipboardIgnoreApps { get; set; } = "KeePass.exe\nKeePassXC.exe\n1Password.exe\nBitwarden.exe";
+
+    // ---- Modules ----
+    public bool TabClipboard { get; set; } = true;
+    public bool TabShelf { get; set; } = true;
+    public bool TabNotes { get; set; } = true;
+    public bool TabText { get; set; } = true;
+    public bool TabWeather { get; set; } = true;
+    public bool TabControl { get; set; } = true;
+    public string HomePlayer { get; set; } = "Compact";    // Mirror (cover centred, soft reflection) | Fill (cover colours) | Compact (cover left)
+    public string IslandShape { get; set; } = "Notch";      // Notch | Capsule
+    public string IslandTheme { get; set; } = "Dark";       // Dark | Light | System
+    public string IslandColor { get; set; } = "";           // "" = theme colour, otherwise #RRGGBB or "Rainbow"
+    public bool LiquidEdge { get; set; }                    // bottom edge dances with the music
+    public bool BelowTopTaskbar { get; set; }
+    public bool MonitorSwitcher { get; set; } = true;       // small second island that switches monitor inputs
+    public string SwitcherMonitor { get; set; } = "";       // DISPLAYn it sits on; "" = the monitor without the main island
+    public Dictionary<string, int> MonitorPcInput { get; set; } = new();     // "VG27A" → 0x0F (the input the PC is on)
+    public Dictionary<string, string> InputLabels { get; set; } = new();     // "VG27A|11" → "PS5"
+    public string Ps5Ip { get; set; } = "";
+    public List<string> ColorHistory { get; set; } = new();
+    public bool ShortcutsMade { get; set; }
+    public bool Lyrics { get; set; } = true;                    // song lyrics on Home (LRCLIB)
+    public bool PillSongTime { get; set; } = true;             // music pill shows the song's time instead of the clock
+    public bool HideFromCapture { get; set; } = true;          // Isle is invisible in screenshots and recordings
+    public string Language { get; set; } = "";              // "" = Windows language, en | ru | uk | fr
+    public string ScreenshotFolder { get; set; } = "";
+    public bool MediaPlayer { get; set; } = true;
+    public bool ShelfModule { get; set; } = true;
+    public bool Launcher { get; set; } = true;
+    public bool FileSearch { get; set; } = true;
+    public string SearchFolders { get; set; } = "";
+    public string SearchEngine { get; set; } = "Google";   // Google | Bing | DuckDuckGo | Yandex
+    public List<string> LauncherItems { get; set; } = new();
+
+    // ---- Calendar (read from iCal links: Google, Outlook, iCloud …) ----
+    public List<CalendarSource> Calendars { get; set; } = new();
+    public int CalendarLead { get; set; } = 10;              // card this many minutes before; 0 = no card
+    public bool NextEventInPill { get; set; } = true;        // "Standup · 12 min" in the pill shortly before
+    public bool TabCalendar { get; set; } = true;
+
+    // ---- Devices ----
+    public bool DeviceBatteries { get; set; } = true;        // controllers, headphones … in Control and cards
+    public bool ControllerInPill { get; set; } = true;       // gamepad % next to the clock while one is connected
+
+    // ---- Focus (Pomodoro) ----
+    public int FocusMinutes { get; set; } = 25;
+    public int BreakMinutes { get; set; } = 5;
+    public bool FocusSilence { get; set; } = true;           // no small cards while focusing
+
+    // ---- Look ----
+    public bool AlbumColors { get; set; } = true;            // pill glow and accents take the album cover's colour
+
+    // ---- Panel (the opened island) ----
+    public int PanelWidth { get; set; } = 688;
+    public double PanelRadius { get; set; } = 26;
+    public double CardRoundness { get; set; } = 1.0;       // × the built-in corner radii
+    public double CardContrast { get; set; } = 1.0;        // how much cards stand out from the panel
+    public string TabLabels { get; set; } = "Active";      // Active | All | None
+    public string PanelAnimation { get; set; } = "Smooth"; // Smooth | Springy | Fast | Off
+    public bool HeaderClock { get; set; } = true;
+    public bool HeaderPrivacy { get; set; } = true;
+
+    // ---- Updates ----
+    public bool AutoUpdate { get; set; } = true;
+    public string UpdateRepo { get; set; } = "";             // owner/repo on GitHub; "" = the built-in one
+    public string SkippedVersion { get; set; } = "";
+}
+
+/// <summary>A plan made in Isle itself (no account needed).</summary>
+public class LocalEvent
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string Title { get; set; } = "";
+    public DateTime Start { get; set; }
+    public DateTime End { get; set; }
+    public bool AllDay { get; set; }
+    public string Color { get; set; } = "#FF9F0A";
+    public string Repeat { get; set; } = "";               // "" | daily | weekdays | weekly | monthly | yearly
+    public DateTime? RepeatUntil { get; set; }
+    public List<DateTime> Skip { get; set; } = new();       // single occurrences deleted from a series
+    public int? Reminder { get; set; }                      // minutes before; null = as in settings, -1 = none
+    public string Location { get; set; } = "";
+    public string Notes { get; set; } = "";
+}
+
+public class CalendarSource
+{
+    public string Name { get; set; } = "Calendar";
+    public string Url { get; set; } = "";
+    public string Color { get; set; } = "#BF5AF2";
+    public bool Enabled { get; set; } = true;
+}
+
+public class Note
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string Text { get; set; } = "";
+    public string Xaml { get; set; }              // formatted content (bold, lists…)
+    public DateTime Updated { get; set; } = DateTime.Now;
+
+    [JsonIgnore]
+    public string When => Updated.Date == DateTime.Today ? Updated.ToString("HH:mm") : Updated.ToString("d MMM");
+
+    [JsonIgnore]
+    public string Title
+    {
+        get
+        {
+            var first = (Text ?? "").Split('\n').FirstOrDefault(l => l.Trim().Length > 0)?.Trim() ?? "";
+            if (first.Length == 0) return "Note";
+            return first.Length > 18 ? first[..18] + "…" : first;
+        }
+    }
+}
+
+public class ClipItem
+{
+    public string Text { get; set; } = "";
+    public string Source { get; set; } = "";
+
+    // pictures (Lightshot, Snipping Tool, "Copy image" in a browser …) are kept as PNG files
+    public string ImagePath { get; set; }
+    public int ImgW { get; set; }
+    public int ImgH { get; set; }
+    public string Hash { get; set; }
+
+    [JsonIgnore] public bool IsImage => !string.IsNullOrEmpty(ImagePath);
+    [JsonIgnore] public System.Windows.Visibility ImageVis => IsImage ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+    [JsonIgnore] public System.Windows.Visibility TextVis => IsImage ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
+
+    private System.Windows.Media.ImageSource _thumb;
+    [JsonIgnore]
+    public System.Windows.Media.ImageSource Thumb
+    {
+        get
+        {
+            if (_thumb != null || !IsImage || !File.Exists(ImagePath)) return _thumb;
+            try
+            {
+                var bi = new System.Windows.Media.Imaging.BitmapImage();
+                bi.BeginInit();
+                bi.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;   // don't keep the file locked
+                bi.DecodePixelWidth = 120;                                               // small: cheap on memory
+                bi.UriSource = new Uri(ImagePath);
+                bi.EndInit();
+                bi.Freeze();
+                _thumb = bi;
+            }
+            catch { }
+            return _thumb;
+        }
+    }
+
+    [JsonIgnore]
+    public string Meta
+    {
+        get
+        {
+            var age = DateTime.Now - Copied;
+            string a = age.TotalMinutes < 1 ? "now" : age.TotalHours < 1 ? $"{(int)age.TotalMinutes} min"
+                     : age.TotalDays < 1 ? $"{(int)age.TotalHours} h" : $"{(int)age.TotalDays} d";
+            var parts = new List<string>();
+            if (!string.IsNullOrEmpty(Source)) parts.Add(Source);
+            parts.Add(a);
+            if ((Text?.Length ?? 0) > 300) parts.Add($"{Text.Length} chars");
+            return string.Join(" · ", parts);
+        }
+    }
+    public DateTime Copied { get; set; } = DateTime.Now;
+    public bool Pinned { get; set; }
+
+    [JsonIgnore]
+    public string PinGlyph => Pinned ? "★" : "☆";
+
+    [JsonIgnore]
+    public string PinnedMark => Pinned ? "  ★" : "";
+
+    [JsonIgnore]
+    public string Preview
+    {
+        get
+        {
+            if (IsImage) return $"{Loc.T("Image")} {ImgW}×{ImgH}";
+            var t = (Text ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
+            return t.Length > 220 ? t[..220] + "…" : t;
+        }
+    }
+}
+
+public class ShelfEntry
+{
+    public string Path { get; set; }
+    public DateTime Added { get; set; } = DateTime.Now;
+    public bool FromPhone { get; set; }
+}
+
+/// <summary>Tiny JSON persistence in %AppData%\Isle. Everything stays on this computer.</summary>
+public static class Store
+{
+    public static readonly string Dir =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Isle");
+
+    private static readonly JsonSerializerOptions Opts = new() { WriteIndented = true };
+
+    public static T Load<T>(string name) where T : new()
+    {
+        try
+        {
+            var p = Path.Combine(Dir, name);
+            if (File.Exists(p))
+                return JsonSerializer.Deserialize<T>(File.ReadAllText(p)) ?? new T();
+        }
+        catch { /* corrupted file: start fresh */ }
+        return new T();
+    }
+
+    public static void Save<T>(string name, T value)
+    {
+        try
+        {
+            Directory.CreateDirectory(Dir);
+            var p = Path.Combine(Dir, name);
+            var tmp = p + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(value, Opts));
+            File.Move(tmp, p, true);
+        }
+        catch { }
+    }
+}

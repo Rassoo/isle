@@ -1,0 +1,10 @@
+bin/
+obj/
+publish/
+release/
+.vs/
+*.user
+*.log
+retry.flag
+monitors.txt
+Claude outputs/

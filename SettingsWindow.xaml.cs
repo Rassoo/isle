@@ -1,0 +1,950 @@
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using Isle.Core;
+using Isle.Services;
+
+namespace Isle;
+
+/// <summary>Island-style settings: sidebar of sections (+ search), cards grouped by topic, everything applied immediately.</summary>
+public partial class SettingsWindow : Window
+{
+    private readonly IslandWindow _island;
+    private Settings S => _island.Settings;
+
+    // page building state
+    private StackPanel _card;
+    private string _pendingHeader, _pendingSub, _pendingGroup;
+    private string _filter;          // search text, null = normal section view
+    private string _searchSection;   // section title shown above search hits
+    private bool _sectionShown;
+    private int _group;
+    private string _section = "Appearance";
+
+    // hotkey recording
+    private string _recordingAction;
+    private Button _recordingButton;
+
+    private static readonly Brush Dim = new SolidColorBrush(Color.FromRgb(0x8E, 0x8E, 0x93));
+    private static readonly Brush CardBg = new SolidColorBrush(Color.FromRgb(0x1C, 0x1C, 0x1F));
+    private static readonly Brush Line = new SolidColorBrush(Color.FromArgb(0x1F, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush Accent = new SolidColorBrush(Color.FromRgb(0x7C, 0x83, 0xF5));
+    private static readonly Brush Field = new SolidColorBrush(Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF));
+
+    private (string Key, string Title, string Glyph, Action Build, string Group)[] _sections;
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+    public SettingsWindow(IslandWindow island, string section = null)
+    {
+        _island = island;
+        if (section != null) _section = section;
+        InitializeComponent();
+        Loc.Apply(this);
+        Title = "Isle — " + L("Settings");
+        VersionText.Text = L("Version") + " " + (Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0.1");
+
+        SourceInitialized += (_, _) =>
+        {
+            int on = 1;   // dark title bar
+            DwmSetWindowAttribute(new WindowInteropHelper(this).Handle, 20, ref on, 4);
+            // draw without Direct3D: a big D3D window makes NVIDIA's overlay think Settings is a game
+            if (PresentationSource.FromVisual(this) is System.Windows.Interop.HwndSource src)
+                src.CompositionTarget.RenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
+        };
+
+        _sections = new (string, string, string, Action, string)[]
+        {
+            ("Appearance", "Appearance", "\uE790", Appearance, "Look"),
+            ("Pill", "Collapsed pill", "\uE7F4", PillSection, "Look"),
+            ("Panel", "Open panel", "\uE8A1", PanelSection, "Look"),
+            ("Position", "Size & position", "\uE740", PositionSection, "Look"),
+            ("Behaviour", "General", "\uE713", Behaviour, "Behaviour"),
+            ("Hotkeys", "Hotkeys", "\uE765", Hotkeys, "Behaviour"),
+            ("Live", "Live events", "\uE945", Live, "Behaviour"),
+            ("Sound", "Sound & music", "\uE767", Sound, "Features"),
+            ("Weather", "Weather", "\uE706", Weather, "Features"),
+            ("Calendar", "Calendar", "\uE787", CalendarSection, "Features"),
+            ("Devices", "Devices & focus", "\uE7FC", DevicesSection, "Features"),
+            ("Clipboard", "Clipboard & screenshots", "\uE77F", ClipboardSection, "Features"),
+            ("Modules", "Tabs & modules", "\uECA5", Modules, "Features"),
+            ("Monitors", "Monitors", "\uE7F8", MonitorsSection, "System"),
+            ("About", "Updates & about", "\uE946", About, "System"),
+        };
+        if (!_sections.Any(x => x.Key == _section)) _section = "Appearance";
+
+        string lastGroup = null;
+        foreach (var (key, title, glyph, _, grp) in _sections)
+        {
+            if (grp != lastGroup)
+            {
+                lastGroup = grp;
+                Nav.Children.Add(new TextBlock { Text = L(grp).ToUpperInvariant(), Tag = "caption:" + grp, FontSize = 10.5, FontWeight = FontWeights.SemiBold,
+                                                 Foreground = Dim, Margin = new Thickness(12, Nav.Children.Count == 0 ? 2 : 14, 0, 4) });
+            }
+            var rb = new RadioButton { Style = (Style)FindResource("NavButton"), Tag = key, IsChecked = key == _section };
+            var sp = new StackPanel { Orientation = Orientation.Horizontal };
+            sp.Children.Add(new TextBlock { Text = glyph, FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 14, Width = 26, VerticalAlignment = VerticalAlignment.Center });
+            sp.Children.Add(new TextBlock { Text = L(title), VerticalAlignment = VerticalAlignment.Center });
+            rb.Content = sp;
+            rb.Checked += (s, _) =>
+            {
+                if (SearchBox.Text.Length > 0) SearchBox.Text = "";
+                Show((string)((RadioButton)s).Tag);
+            };
+            Nav.Children.Add(rb);
+        }
+        Show(_section);
+    }
+
+    // =====================================================================
+    //  Navigation + search
+    // =====================================================================
+
+    /// <summary>Jumps to a section (from the island).</summary>
+    public void Open(string key)
+    {
+        foreach (var rb in Nav.Children.OfType<RadioButton>())
+            if ((string)rb.Tag == key) { rb.IsChecked = true; return; }
+    }
+
+    private void Show(string key)
+    {
+        _section = key;
+        _filter = null;
+        Reset();
+        _sections.First(s => s.Key == key).Build();
+    }
+
+    private void Reset()
+    {
+        _card = null;
+        _pendingHeader = _pendingSub = _pendingGroup = null;
+        Body.Children.Clear();
+        Scroller.ScrollToTop();
+    }
+
+    private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        SearchHint.Visibility = SearchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        var q = SearchBox.Text.Trim();
+        if (q.Length == 0) { Show(_section); return; }
+
+        _filter = q;
+        Reset();
+        Body.Children.Add(new TextBlock { Text = $"{L("Results for")} “{q}”", FontSize = 21, FontWeight = FontWeights.SemiBold, Margin = new Thickness(2, 0, 0, 14) });
+        int before = Body.Children.Count;
+        foreach (var (_, title, _, build, _) in _sections)
+        {
+            if (title == "About") continue;
+            _searchSection = title;
+            _sectionShown = false;
+            _card = null;
+            _pendingGroup = null;
+            build();
+        }
+        if (Body.Children.Count == before)
+            Body.Children.Add(new TextBlock { Text = L("Nothing found. Try another word: size, music, battery, shortcut…"), Foreground = Dim, FontSize = 13, Margin = new Thickness(2, 0, 0, 0) });
+    }
+
+    private bool Matches(params string[] texts) =>
+        _filter == null || texts.Any(t => t != null && (t.Contains(_filter, StringComparison.OrdinalIgnoreCase)
+                                                     || L(t).Contains(_filter, StringComparison.OrdinalIgnoreCase)));
+
+    // =====================================================================
+    //  Building blocks
+    // =====================================================================
+
+    private void Changed()
+    {
+        _island.SaveSettings();
+        _island.ApplySettings();
+    }
+
+    private void Header(string text, string sub = null)
+    {
+        if (_filter != null) return;   // search view prints section names itself
+        text = L(text); sub = sub == null ? null : L(sub);
+        Body.Children.Add(new TextBlock { Text = text, FontSize = 21, FontWeight = FontWeights.SemiBold, Margin = new Thickness(2, 0, 0, sub == null ? 16 : 4) });
+        if (sub != null)
+            Body.Children.Add(new TextBlock { Text = sub, FontSize = 12, Foreground = Dim, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(2, 0, 0, 16) });
+    }
+
+    /// <summary>Starts a new card, optionally with a small caption above it.</summary>
+    private void Group(string caption = null)
+    {
+        _card = null;
+        _pendingGroup = caption ?? "";
+    }
+
+    private void EnsureCard()
+    {
+        if (_filter != null && !_sectionShown)
+        {
+            _sectionShown = true;
+            Body.Children.Add(new TextBlock { Text = L(_searchSection), FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = Accent, Margin = new Thickness(2, 6, 0, 8) });
+        }
+        if (_card != null) return;
+        if (!string.IsNullOrEmpty(_pendingGroup))
+            Body.Children.Add(new TextBlock { Text = L(_pendingGroup).ToUpperInvariant(), FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Dim, Margin = new Thickness(4, 4, 0, 6) });
+        _card = new StackPanel();
+        Body.Children.Add(new Border { Background = CardBg, CornerRadius = new CornerRadius(14), Margin = new Thickness(0, 0, 0, 18), Child = _card });
+    }
+
+    private void Row(string title, string desc, UIElement right, UIElement below = null)
+    {
+        if (!Matches(title, desc, _pendingGroup)) return;
+        EnsureCard();
+        if (_card.Children.Count > 0)
+            _card.Children.Add(new Border { Height = 1, Background = Line, Margin = new Thickness(16, 0, 16, 0) });
+
+        var g = new Grid { Margin = new Thickness(16, 13, 16, 13) };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        title = L(title); desc = desc == null ? null : L(desc);
+        var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 18, 0) };
+        left.Children.Add(new TextBlock { Text = title, FontSize = 13.5, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+        if (!string.IsNullOrEmpty(desc))
+            left.Children.Add(new TextBlock { Text = desc, FontSize = 11.5, Foreground = Dim, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0) });
+        if (below is FrameworkElement fe) { fe.Margin = new Thickness(0, 10, 0, 0); left.Children.Add(fe); }
+        g.Children.Add(left);
+
+        if (right is FrameworkElement r)
+        {
+            r.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(r, 1);
+            g.Children.Add(r);
+        }
+        _card.Children.Add(g);
+    }
+
+    private void Toggle(string title, string desc, Func<bool> get, Action<bool> set, Action after = null)
+    {
+        var cb = new CheckBox { Style = (Style)FindResource("Switch"), IsChecked = get() };
+        cb.Click += (_, _) => { set(cb.IsChecked == true); Changed(); after?.Invoke(); };
+        Row(title, desc, cb);
+    }
+
+    private FrameworkElement SegControl((string Label, string Value)[] options, Func<string> get, Action<string> set)
+    {
+        string group = "g" + (++_group);
+        var sp = new StackPanel { Orientation = Orientation.Horizontal };
+        foreach (var (label, value) in options)
+        {
+            var rb = new RadioButton { Style = (Style)FindResource("Seg"), GroupName = group, Content = L(label), IsChecked = get() == value };
+            rb.Checked += (_, _) => { if (get() != value) { set(value); Changed(); } };
+            sp.Children.Add(rb);
+        }
+        return new Border { Background = Field, CornerRadius = new CornerRadius(9), Padding = new Thickness(2), Child = sp, HorizontalAlignment = HorizontalAlignment.Left };
+    }
+
+    private void Seg(string title, string desc, (string, string)[] options, Func<string> get, Action<string> set, bool below = false)
+    {
+        if (!Matches(title, desc, _pendingGroup)) return;
+        var c = SegControl(options, get, set);
+        if (below) Row(title, desc, null, c); else Row(title, desc, c);
+    }
+
+    private void SliderRow(string title, string desc, double min, double max, Func<double> get, Action<double> set, Func<double, string> fmt)
+    {
+        if (!Matches(title, desc, _pendingGroup)) return;
+        var sl = new Slider { Style = (Style)FindResource("SettingsSlider"), Minimum = min, Maximum = max, Value = get(), Width = 150, VerticalAlignment = VerticalAlignment.Center };
+        var val = new TextBlock { Text = fmt(get()), FontSize = 12.5, Foreground = new SolidColorBrush(Color.FromRgb(0xE5, 0xE5, 0xEA)), MinWidth = 52, TextAlignment = TextAlignment.Right, Margin = new Thickness(14, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        var pill = val;
+        sl.ValueChanged += (_, e) => { set(e.NewValue); val.Text = fmt(e.NewValue); Changed(); };
+        var sp = new StackPanel { Orientation = Orientation.Horizontal };
+        sp.Children.Add(sl);
+        sp.Children.Add(pill);
+        Row(title, desc, sp);
+    }
+
+    private TextBox Input(string text, bool multiline, string placeholder)
+    {
+        var tb = new TextBox
+        {
+            Style = (Style)FindResource("IsleTextBox"),
+            Background = Field,
+            Text = text ?? "",
+            AcceptsReturn = multiline,
+            TextWrapping = multiline ? TextWrapping.Wrap : TextWrapping.NoWrap,
+            Height = multiline ? 96 : double.NaN,
+            VerticalContentAlignment = multiline ? VerticalAlignment.Top : VerticalAlignment.Center,
+            FontFamily = multiline ? new FontFamily("Cascadia Mono, Consolas") : (FontFamily)FindResource("UiFont"),
+            FontSize = multiline ? 12 : 13,
+            ToolTip = placeholder
+        };
+        return tb;
+    }
+
+    private void TextRow(string title, string desc, Func<string> get, Action<string> set, bool multiline = false, string placeholder = null, Action after = null)
+    {
+        if (!Matches(title, desc, _pendingGroup)) return;
+        var tb = Input(get(), multiline, placeholder);
+        void Commit()
+        {
+            var v = multiline ? tb.Text.Replace("\r", "") : tb.Text.Trim();
+            if (v == get()) return;
+            set(v);
+            Changed();
+            after?.Invoke();
+        }
+        tb.LostFocus += (_, _) => Commit();
+        if (!multiline) tb.KeyDown += (_, e) => { if (e.Key == Key.Enter) Commit(); };
+        Row(title, desc, null, tb);
+    }
+
+    private void Dropdown(string title, string desc, Func<List<(string Label, string Value)>> options, Func<string> get, Action<string> set)
+    {
+        if (!Matches(title, desc, _pendingGroup)) return;
+        var label = new TextBlock { VerticalAlignment = VerticalAlignment.Center, MaxWidth = 230, TextTrimming = TextTrimming.CharacterEllipsis };
+        var sp = new StackPanel { Orientation = Orientation.Horizontal };
+        sp.Children.Add(label);
+        sp.Children.Add(new TextBlock { Text = "\uE70D", FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 9, Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+        var btn = new Button { Style = (Style)FindResource("IsleButton"), Background = Field, Padding = new Thickness(12, 7, 12, 7), Content = sp, MinWidth = 190 };
+
+        void Refresh()
+        {
+            var opts = options();
+            label.Text = L(opts.FirstOrDefault(o => o.Value == get()).Label ?? opts.FirstOrDefault().Label ?? "");
+        }
+        Refresh();
+
+        btn.Click += (_, _) =>
+        {
+            var menu = new ContextMenu { PlacementTarget = btn, Placement = PlacementMode.Bottom };
+            foreach (var (l, v) in options())
+            {
+                var mi = new MenuItem { Header = (v == get() ? "✓  " : "     ") + L(l) };
+                mi.Click += (_, _) => { set(v); Changed(); Refresh(); };
+                menu.Items.Add(mi);
+            }
+            menu.IsOpen = true;
+        };
+        Row(title, desc, btn);
+    }
+
+    private Button SmallButton(string text, Action click)
+    {
+        var b = new Button { Style = (Style)FindResource("IsleButton"), Background = Field, Content = L(text), Padding = new Thickness(12, 6, 12, 6) };
+        b.Click += (_, _) => click();
+        return b;
+    }
+
+    /// <summary>Island colour: a row of round swatches like Island, the last one opens a hue slider.</summary>
+    private void ColorRow()
+    {
+        const string title = "Island colour", desc = "Your own colour instead of the theme's. Text on the island turns light or dark by itself.";
+        if (!Matches(title, desc, _pendingGroup)) return;
+        var wrap = new WrapPanel();
+        var dots = new List<(Border Dot, string Value)>();
+        var hue = new Slider { Style = (Style)FindResource("SettingsSlider"), Minimum = 0, Maximum = 359, Width = 260, Margin = new Thickness(0, 10, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
+        bool custom = !string.IsNullOrEmpty(S.IslandColor) && !Theme.Swatches.Contains(S.IslandColor);
+        hue.Visibility = custom ? Visibility.Visible : Visibility.Collapsed;
+        hue.ValueChanged += (_, e) => { S.IslandColor = Theme.FromHue(e.NewValue); Changed(); Mark(); };
+
+        void Mark()
+        {
+            foreach (var (dot, value) in dots)
+            {
+                bool sel = value == "*" ? !string.IsNullOrEmpty(S.IslandColor) && !Theme.Swatches.Contains(S.IslandColor) : value == S.IslandColor;
+                dot.BorderBrush = sel ? Accent : Brushes.Transparent;
+            }
+        }
+
+        foreach (var value in Theme.Swatches.Append("*"))
+        {
+            Brush fill = value switch
+            {
+                "" => new LinearGradientBrush(new GradientStopCollection { new(Colors.Black, 0.5), new(Colors.White, 0.5) }, new Point(0, 0), new Point(1, 1)),
+                "*" => new LinearGradientBrush(new GradientStopCollection
+                {
+                    new(Color.FromRgb(0xFF, 0x5F, 0x57), 0), new(Color.FromRgb(0xFF, 0xD6, 0x0A), 0.25), new(Color.FromRgb(0x30, 0xD1, 0x58), 0.5),
+                    new(Color.FromRgb(0x0A, 0x84, 0xFF), 0.75), new(Color.FromRgb(0xBF, 0x5A, 0xF2), 1)
+                }, new Point(0, 0), new Point(1, 1)),
+                _ => new SolidColorBrush(Theme.Parse(value, Colors.Black))
+            };
+            var inner = new Border { Width = 26, Height = 26, CornerRadius = new CornerRadius(13), Background = fill, BorderBrush = new SolidColorBrush(Color.FromArgb(0x40, 255, 255, 255)), BorderThickness = new Thickness(1) };
+            var dot = new Border { Width = 34, Height = 34, CornerRadius = new CornerRadius(17), BorderThickness = new Thickness(2), Padding = new Thickness(2), Margin = new Thickness(0, 0, 4, 4), Child = inner, Cursor = Cursors.Hand, Background = Brushes.Transparent };
+            dot.ToolTip = value switch { "" => L("Like the theme"), "*" => L("Any colour"), _ => value };
+            var v = value;
+            dot.MouseLeftButtonUp += (_, _) =>
+            {
+                if (v == "*") { hue.Visibility = Visibility.Visible; S.IslandColor = Theme.FromHue(hue.Value); }
+                else { hue.Visibility = Visibility.Collapsed; S.IslandColor = v; }
+                Changed();
+                Mark();
+            };
+            dots.Add((dot, value));
+            wrap.Children.Add(dot);
+        }
+        Mark();
+        var below = new StackPanel();
+        below.Children.Add(wrap);
+        below.Children.Add(hue);
+        Row(title, desc, null, below);
+    }
+
+    /// <summary>Re-draws the window in the newly chosen language.</summary>
+    private void Relocalize()
+    {
+        Title = "Isle — " + L("Settings");
+        Loc.Apply(this);
+        foreach (var cap in Nav.Children.OfType<TextBlock>())
+            if (cap.Tag is string t && t.StartsWith("caption:")) cap.Text = L(t[8..]).ToUpperInvariant();
+        foreach (RadioButton rb in Nav.Children.OfType<RadioButton>())
+        {
+            var sec = _sections.First(x => x.Key == (string)rb.Tag);
+            if (rb.Content is StackPanel sp && sp.Children.Count > 1 && sp.Children[1] is TextBlock tb) tb.Text = L(sec.Title);
+        }
+        Show(_section);
+    }
+
+    private static string L(string s) => Loc.T(s);
+
+    // =====================================================================
+    //  Sections
+    // =====================================================================
+
+    // ---------------- LOOK ----------------
+
+    private void Appearance()
+    {
+        Header("Appearance", "The island's shape and colours.");
+        Group("Island");
+        Seg("Island shape", "Notch: fused to the top edge. Capsule: floats just below it.", new[] { ("Notch", "Notch"), ("Capsule", "Capsule") }, () => S.IslandShape, v => S.IslandShape = v);
+        Seg("Island theme", "Colours of the island itself", new[] { ("Dark", "Dark"), ("Light", "Light"), ("Like Windows", "System") },
+            () => S.IslandTheme, v => S.IslandTheme = v);
+        ColorRow();
+
+        Group("Music effects");
+        Toggle("Liquid edge", "While music plays the bottom edge moves with the sound: higher when it's loud, a punch on every bass hit",
+            () => S.LiquidEdge, v => S.LiquidEdge = v);
+        Toggle("Colours from the album cover", "While music plays the pill glows in the cover's colour", () => S.AlbumColors, v => S.AlbumColors = v);
+
+        Group("Transparency");
+        SliderRow("Collapsed island", "The pill and its cards", 0, 80,
+            () => S.CollapsedTransparency * 100, v => S.CollapsedTransparency = Math.Round(v) / 100, v => $"{Math.Round(v)} %");
+        SliderRow("Open panel", null, 0, 50,
+            () => S.ExpandedTransparency * 100, v => S.ExpandedTransparency = Math.Round(v) / 100, v => $"{Math.Round(v)} %");
+    }
+
+    private void PillSection()
+    {
+        Header("Collapsed pill", "What the small island shows.");
+        Group("When nothing is happening");
+        Toggle("Clock", null, () => S.ShowClock, v => S.ShowClock = v);
+        Toggle("Seconds", "21:05:09 instead of 21:05", () => S.ShowSeconds, v => S.ShowSeconds = v);
+        Seg("Time format", null, new[] { ("Auto", "Auto"), ("24 h", "24"), ("12 h", "12") }, () => S.TimeFormat, v => S.TimeFormat = v);
+        Toggle("Temperature", null, () => S.TempInPill, v => S.TempInPill = v);
+        Toggle("Battery", "On computers with a battery", () => S.ShowBattery, v => S.ShowBattery = v);
+        Toggle("Keyboard layout", "EN, UK… of the window you're typing in", () => S.LayoutInPill, v => S.LayoutInPill = v);
+        Toggle("Controller in the pill", "Its charge next to the clock while a controller is connected", () => S.ControllerInPill, v => S.ControllerInPill = v);
+        Toggle("Next meeting in the pill", "Its name and the minutes left, 15 minutes before it starts", () => S.NextEventInPill, v => S.NextEventInPill = v);
+
+        Group("While music plays");
+        Seg("Pill while music plays", "Song: cover, song, artist, weather, time and a thin progress line. Lyrics: the line being sung. Normal: time and weather.",
+            new[] { ("Song", "TitleTime"), ("Lyrics", "Lyrics"), ("Normal", "Normal"), ("Song only", "Title") },
+            () => S.MusicPill, v => S.MusicPill = v, below: true);
+        Seg("Time in the music pill", null, new[] { ("Song time", "song"), ("Clock", "clock") },
+            () => S.PillSongTime ? "song" : "clock", v => S.PillSongTime = v == "song");
+    }
+
+    private void PanelSection()
+    {
+        Header("Open panel", "How the island looks when it opens. Changes show right away — hover the island to see them.");
+
+        Group("Shape");
+        Seg("Width", null, new[] { ("Narrow", "620"), ("Normal", "688"), ("Wide", "760"), ("Extra wide", "830") },
+            () => S.PanelWidth.ToString(), v => S.PanelWidth = int.Parse(v));
+        SliderRow("Panel corners", "How round the open island's corners are", 10, 44,
+            () => S.PanelRadius, v => S.PanelRadius = Math.Round(v), v => $"{Math.Round(v)} px");
+
+        Group("Cards");
+        SliderRow("Card roundness", "Player, weather, tiles and the other blocks inside", 20, 160,
+            () => S.CardRoundness * 100, v => S.CardRoundness = Math.Round(v) / 100, v => $"{Math.Round(v)} %");
+        SliderRow("Card contrast", "How much the blocks stand out from the panel", 30, 250,
+            () => S.CardContrast * 100, v => S.CardContrast = Math.Round(v) / 100, v => $"{Math.Round(v)} %");
+
+        Group("Top bar");
+        Seg("Tab names", "Only the open tab like Island, every tab, or just icons",
+            new[] { ("Open tab", "Active"), ("All tabs", "All"), ("Icons only", "None") }, () => S.TabLabels, v => S.TabLabels = v);
+        Toggle("Clock in the top bar", null, () => S.HeaderClock, v => S.HeaderClock = v);
+        Toggle("Microphone and camera buttons", null, () => S.HeaderPrivacy, v => S.HeaderPrivacy = v);
+
+        Group("Home");
+        Seg("Player on Home", "Soft mirror: cover in the centre with its blurred reflection on the sides. Fill: the whole player in the cover's colours. Compact: cover on the left.",
+            new[] { ("Soft mirror", "Mirror"), ("Fill", "Fill"), ("Compact", "Compact") }, () => S.HomePlayer, v => S.HomePlayer = v, below: true);
+        Toggle("Media player", "Cover, controls and equalizer", () => S.MediaPlayer, v => S.MediaPlayer = v);
+        Toggle("Launcher", "Program, folder and file shortcuts at the bottom", () => S.Launcher, v => S.Launcher = v);
+
+        Group("Motion");
+        Seg("Opening animation", "Smooth: glides open. Springy: a small bounce. Fast: quicker. Off: no animation.",
+            new[] { ("Smooth", "Smooth"), ("Springy", "Springy"), ("Fast", "Fast"), ("Off", "Off") }, () => S.PanelAnimation, v => S.PanelAnimation = v);
+        Row("Reset the panel look", null, SmallButton("Reset", () =>
+        {
+            S.PanelWidth = 688; S.PanelRadius = 26; S.CardRoundness = 1; S.CardContrast = 1; S.TabLabels = "Active";
+            S.PanelAnimation = "Smooth"; S.HeaderClock = true; S.HeaderPrivacy = true; S.ExpandedTransparency = 0;
+            Changed(); Show("Panel");
+        }));
+    }
+
+    private void PositionSection()
+    {
+        Header("Size & position");
+        Group("Size");
+        SliderRow("Island size", "Make it bigger on a large monitor", 70, 160,
+            () => S.Scale * 100, v => S.Scale = Math.Round(v) / 100, v => $"{Math.Round(v)} %");
+        Group("Position");
+        Dropdown("Monitor", "If it gets disconnected the island moves to the main monitor",
+            () =>
+            {
+                var list = new List<(string, string)> { ("Main monitor", "-1") };
+                var mons = Native.Monitors();
+                for (int i = 0; i < mons.Count; i++)
+                    list.Add(($"Monitor {i + 1} · {mons[i].Right - mons[i].Left}×{mons[i].Bottom - mons[i].Top}{(mons[i].Primary ? " (main)" : "")}", i.ToString()));
+                return list;
+            },
+            () => S.MonitorIndex.ToString(), v => S.MonitorIndex = int.Parse(v));
+        SliderRow("Position along the top edge", "0 is the centre; minus moves left, plus moves right", -100, 100,
+            () => S.Offset, v => S.Offset = (int)Math.Round(v), v => $"{Math.Round(v)} %");
+        Toggle("Below the taskbar if it's at the top", "The island sits under the taskbar instead of covering its buttons",
+            () => S.BelowTopTaskbar, v => S.BelowTopTaskbar = v);
+    }
+
+    // ---------------- BEHAVIOUR ----------------
+
+    private void Behaviour()
+    {
+        Header("General");
+        Group("Language");
+        Seg("Language", "Isle and its settings", new[] { ("English", "en"), ("Русский", "ru"), ("Українська", "uk"), ("Français", "fr") },
+            () => Loc.Lang, v => { S.Language = v; Loc.Set(v); _island.Relocalize(); Dispatcher.InvokeAsync(() => Relocalize()); });
+
+        Group("Startup");
+        Toggle("Start with Windows", null, () => S.StartWithWindows, v => { S.StartWithWindows = v; AutoStart.Set(v); });
+        Toggle("Hide Isle in screenshots and recordings", "You still see it; screenshots, screen sharing and recordings don't",
+            () => S.HideFromCapture, v => S.HideFromCapture = v);
+        Toggle("Hide in fullscreen apps", "Games, videos, presentations — it comes back when you leave them",
+            () => S.HideOnFullscreen, v => S.HideOnFullscreen = v);
+
+        Group("Opening and closing");
+        SliderRow("Open delay", "How long to hold the cursor on the island before it opens", 0, 800,
+            () => S.OpenDelayMs, v => S.OpenDelayMs = (int)Math.Round(v / 10) * 10, v => $"{Math.Round(v / 10) * 10} ms");
+        SliderRow("Close delay", "How long it waits after the cursor leaves", 100, 1500,
+            () => S.CloseDelayMs, v => S.CloseDelayMs = (int)Math.Round(v / 10) * 10, v => $"{Math.Round(v / 10) * 10} ms");
+
+        Group("Click-through mode");
+        Toggle("Click-through mode", "The collapsed island lets clicks pass through and doesn't open on hover. Open it with a hotkey.",
+            () => S.ClickThrough, v => S.ClickThrough = v);
+        SliderRow("Transparency in click-through mode", null, 0, 90,
+            () => S.ClickThroughTransparency * 100, v => S.ClickThroughTransparency = Math.Round(v) / 100, v => $"{Math.Round(v)} %");
+    }
+
+    // ---------------- SYSTEM ----------------
+
+    private void MonitorsSection()
+    {
+        Header("Monitors", "Brightness of each screen is on the Control tab.");
+        Group("Input switcher");
+        Toggle("Monitor switcher", "A small second island on the other screen that switches a monitor between PC and PS5 (HDMI / DisplayPort). Right-click an input to rename it.",
+            () => S.MonitorSwitcher, v => S.MonitorSwitcher = v);
+        Dropdown("Switcher sits on", null,
+            () =>
+            {
+                var list = new List<(string, string)> { ("The other monitor", "") };
+                var mons = Native.Monitors();
+                for (int i = 0; i < mons.Count; i++)
+                    list.Add(($"Monitor {i + 1} · {mons[i].Right - mons[i].Left}×{mons[i].Bottom - mons[i].Top}", mons[i].Name));
+                return list;
+            },
+            () => S.SwitcherMonitor, v => S.SwitcherMonitor = v);
+    }
+
+    private static readonly (string Action, string Title, string Desc, string Group)[] HotkeyRows =
+    {
+        ("ToggleIsland", "Open / close the island", null, "Island"),
+        ("CommandBar", "Command bar", "Programs, files, calculator, currency converter", "Island"),
+        ("Clipboard", "Clipboard history", null, "Island"),
+        ("ScreenshotArea", "Screenshot of an area", null, "Screen"),
+        ("ScreenshotFull", "Screenshot of the whole screen", null, "Screen"),
+        ("ScreenText", "Text from the screen (OCR)", null, "Screen"),
+        ("QrCode", "QR code from the screen", null, "Screen"),
+        ("ColorPicker", "Colour picker", null, "Screen"),
+        ("PastePlain", "Paste without formatting", "Text from Word or a website without fonts and colours", "Other"),
+        ("MicMute", "Microphone: mute / unmute", "The microphone chosen in Sound, or all of them", "Other"),
+        ("ClickThrough", "Click-through mode: on / off", null, "Other"),
+        ("NextPillStyle", "Music pill: next style", "Song & time → time & weather → song only", "Other"),
+    };
+
+    private void Hotkeys()
+    {
+        Header("Hotkeys", "Click a shortcut and press the new keys. Backspace clears it, Esc cancels.");
+        string lastGroup = null;
+        foreach (var (action, title, desc, group) in HotkeyRows)
+        {
+            if (group != lastGroup) { Group(group); lastGroup = group; }
+            if (!Matches(title, desc, "hotkey shortcut keys " + group)) continue;
+            var btn = new Button { Style = (Style)FindResource("IsleButton"), Background = Field, MinWidth = 160, Padding = new Thickness(8, 5, 8, 5), Tag = action };
+            RenderKeys(btn, action);
+            btn.Click += (_, _) => StartRecording(btn, action);
+            var saved = _filter; _filter = null;     // row already matched above
+            Row(title, desc, btn);
+            _filter = saved;
+        }
+    }
+
+    private void RenderKeys(Button btn, string action)
+    {
+        S.Hotkeys.TryGetValue(action, out var combo);
+        var sp = new StackPanel { Orientation = Orientation.Horizontal };
+        if (string.IsNullOrEmpty(combo))
+            sp.Children.Add(new TextBlock { Text = L("not assigned"), Foreground = Dim, FontSize = 12 });
+        else
+        {
+            foreach (var k in combo.Split('+'))
+                sp.Children.Add(new Border
+                {
+                    Background = new SolidColorBrush(Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF)),
+                    CornerRadius = new CornerRadius(5), Padding = new Thickness(7, 2, 7, 3), Margin = new Thickness(2, 0, 2, 0),
+                    Child = new TextBlock { Text = k == "Shift" ? "⇧" : k, FontSize = 11.5 }
+                });
+            if (!_island.HotkeyWorks(action))
+                sp.Children.Add(new TextBlock { Text = "  " + L("taken"), Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0x9F, 0x0A)), FontSize = 11, VerticalAlignment = VerticalAlignment.Center, ToolTip = L("Another program already uses this shortcut") });
+        }
+        btn.Content = sp;
+    }
+
+    private void StartRecording(Button btn, string action)
+    {
+        if (_recordingButton != null) RenderKeys(_recordingButton, _recordingAction);
+        _recordingAction = action;
+        _recordingButton = btn;
+        btn.Content = new TextBlock { Text = L("Press keys…"), Foreground = Accent, FontSize = 12 };
+    }
+
+    private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (_recordingAction == null) return;
+        e.Handled = true;
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (key == Key.Escape) { RenderKeys(_recordingButton, _recordingAction); _recordingAction = null; return; }
+        if (key is Key.Back or Key.Delete) S.Hotkeys[_recordingAction] = "";
+        else
+        {
+            if (Hotkey.IsModifier(key)) return;          // wait for the real key
+            var mods = Keyboard.Modifiers;
+            bool fKey = (int)key >= (int)Key.F1 && (int)key <= (int)Key.F24;
+            if (mods == ModifierKeys.None && !fKey) return; // need a modifier
+            S.Hotkeys[_recordingAction] = Hotkey.Format(mods, key);
+        }
+        _island.SaveSettings();
+        _island.RegisterHotkeys();
+        RenderKeys(_recordingButton, _recordingAction);
+        _recordingAction = null;
+        _recordingButton = null;
+    }
+
+    private void Sound()
+    {
+        Header("Sound & music");
+        Group("Music");
+        Toggle("Song lyrics", "Lines in time with the music on Home and in the \"Lyrics\" pill. Taken from the open LRCLIB database (lrclib.net), only for the song that is playing.",
+            () => S.Lyrics, v => S.Lyrics = v);
+        Group("Volume");
+        Seg("The volume slider controls", "The whole system, or only the player shown on Home (e.g. just Spotify)",
+            new[] { ("System", "System"), ("Selected player", "Player") },
+            () => S.VolumeControlsPlayer ? "Player" : "System", v => S.VolumeControlsPlayer = v == "Player", below: true);
+        Dropdown("Device the island controls", "Sound isn't re-routed: this only picks which device the slider and wheel change. Where sound plays is chosen next to the slider on Home.",
+            () => new List<(string, string)> { ("As in Windows", "") }.Concat(_island.Audio.Outputs().Select(d => (d.Name, d.Id))).ToList(),
+            () => S.VolumeDevice, v => S.VolumeDevice = v);
+        Toggle("Volume bar in the pill", "Shown when the volume changes; the mouse wheel over the island changes it", () => S.VolumeOsd, v => S.VolumeOsd = v);
+
+        Group("Microphone");
+        Dropdown("Microphone the island mutes", "Until one is chosen, the mute hotkey silences all microphones",
+            () => new List<(string, string)> { ("All microphones", "") }.Concat(_island.Audio.Microphones().Select(d => (d.Name, d.Id))).ToList(),
+            () => S.MicDevice, v => S.MicDevice = v);
+
+        Group("Players");
+        HiddenPlayersRow();
+    }
+
+    private void HiddenPlayersRow()
+    {
+        const string title = "Don't show these players", desc = "Their music and video never appear on the island — e.g. a browser where you only watch videos.";
+        if (!Matches(title, desc, "music players hidden")) return;
+        var wrap = new WrapPanel();
+        void Rebuild()
+        {
+            wrap.Children.Clear();
+            foreach (var name in S.HiddenPlayers.ToList())
+            {
+                var chip = new StackPanel { Orientation = Orientation.Horizontal };
+                chip.Children.Add(new TextBlock { Text = name, FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
+                var x = new Button { Style = (Style)FindResource("GlyphButton"), Content = "\uE711", FontSize = 8, Padding = new Thickness(6, 3, 2, 3), Margin = new Thickness(4, 0, 0, 0) };
+                x.Click += (_, _) => { S.HiddenPlayers.Remove(name); Changed(); Rebuild(); };
+                chip.Children.Add(x);
+                wrap.Children.Add(new Border { Background = Field, CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 3, 4, 3), Margin = new Thickness(0, 0, 6, 6), Child = chip });
+            }
+            var pick = SmallButton("Pick from open players", () => { });
+            pick.Margin = new Thickness(0, 0, 0, 6);
+            pick.Click += (_, _) =>
+            {
+                var menu = new ContextMenu { PlacementTarget = pick, Placement = PlacementMode.Bottom };
+                foreach (var p in _island.Media.Players.Where(p => !S.HiddenPlayers.Contains(p.Name)))
+                {
+                    var mi = new MenuItem { Header = p.Name + (string.IsNullOrEmpty(p.Title) ? "" : " — " + p.Title) };
+                    var n = p.Name;
+                    mi.Click += (_, _) => { S.HiddenPlayers.Add(n); Changed(); Rebuild(); };
+                    menu.Items.Add(mi);
+                }
+                if (menu.Items.Count == 0) menu.Items.Add(new MenuItem { Header = L("No other players open"), IsEnabled = false });
+                menu.IsOpen = true;
+            };
+            wrap.Children.Add(pick);
+        }
+        Rebuild();
+        var saved = _filter; _filter = null;
+        Row(title, desc, null, wrap);
+        _filter = saved;
+    }
+
+    private void Live()
+    {
+        Header("Live events", "Small cards the pill shows when something happens.");
+        Group("Cards");
+        Seg("How long cards stay", "Timers and reminders always wait for you", new[] { ("Shorter", "Short"), ("Normal", "Normal"), ("Longer", "Long") },
+            () => S.CardDuration, v => S.CardDuration = v);
+        Toggle("Microphone and camera", "Dots in the pill while an app listens or films", () => S.MicCamDots, v => S.MicCamDots = v);
+        Toggle("Keyboard layout change", "A card with the new language", () => S.LayoutChange, v => S.LayoutChange = v);
+        Toggle("Caps Lock", "A card when it turns on or off", () => S.CapsLock, v => S.CapsLock = v);
+        Toggle("Rain and snow warning", "About an hour before it starts", () => S.RainWarning, v => S.RainWarning = v);
+
+        Group("Downloads");
+        Toggle("Downloads", "Progress and a card with the finished file", () => S.Downloads, v => S.Downloads = v);
+        Seg("Download in the collapsed pill", "Pill: name and speed. Icon: a small ring next to the clock.",
+            new[] { ("Pill", "Pill"), ("Icon", "Icon") }, () => S.DownloadStyle, v => S.DownloadStyle = v);
+        TextRow("Don't show these files", "Name masks, one per line: *.crdownload, setup-*.exe",
+            () => S.IgnoreFiles, v => S.IgnoreFiles = v, multiline: true, after: _island.CreateDownloadsWatcher);
+        TextRow("Downloads folder", "Empty — the system Downloads folder",
+            () => S.DownloadsFolder, v => S.DownloadsFolder = v, after: _island.CreateDownloadsWatcher);
+
+        Group("Battery");
+        Seg("Battery cards", null, new[] { ("Never", "Never"), ("When low", "Low"), ("Also on plug/unplug", "Always") },
+            () => S.BatteryCards, v => S.BatteryCards = v, below: true);
+        Seg("Low battery is", null, new[] { ("10 %", "10"), ("15 %", "15"), ("20 %", "20"), ("30 %", "30") },
+            () => S.LowBattery.ToString(), v => S.LowBattery = int.Parse(v));
+    }
+
+    private void Weather()
+    {
+        Header("Weather", "Forecast by MET Norway, city search by Open-Meteo. No account needed; the city is stored only on this computer.");
+        Group();
+        if (Matches("City", "weather location search town"))
+        {
+            var cityLabel = new TextBlock { Text = _island.Weather.City ?? S.City, FontSize = 12, Foreground = Dim, Margin = new Thickness(0, 0, 0, 8) };
+            var search = Input("", false, "Geneva, Kyiv, Berlin…");
+            var find = SmallButton("Find", () => { });
+            find.Margin = new Thickness(6, 0, 0, 0);
+            async void Find()
+            {
+                var q = search.Text.Trim();
+                if (q.Length == 0) return;
+                cityLabel.Text = L("Searching…");
+                S.City = q;
+                _island.SaveSettings();
+                await _island.Weather.RefreshAsync(q);
+                cityLabel.Text = _island.Weather.Error != null ? "⚠ " + _island.Weather.Error : L("Now:") + " " + _island.Weather.City;
+                search.Text = "";
+            }
+            find.Click += (_, _) => Find();
+            search.KeyDown += (_, e) => { if (e.Key == Key.Enter) Find(); };
+            var dock = new DockPanel();
+            DockPanel.SetDock(find, Dock.Right);
+            dock.Children.Add(find);
+            dock.Children.Add(search);
+            var stack = new StackPanel();
+            stack.Children.Add(cityLabel);
+            stack.Children.Add(dock);
+            var saved = _filter; _filter = null;
+            Row("City", null, null, stack);
+            _filter = saved;
+        }
+        Seg("Units", null, new[] { ("°C · m/s", "C"), ("°F · mph", "F") }, () => S.UseFahrenheit ? "F" : "C", v => S.UseFahrenheit = v == "F");
+    }
+
+    private void ClipboardSection()
+    {
+        Header("Clipboard & screenshots");
+        Group("Clipboard history");
+        Toggle("Clicking an entry pastes it", "Otherwise it is only copied. Shift+click always only copies.", () => S.ClickPastes, v => S.ClickPastes = v);
+        Seg("History size", "Pinned entries don't count", new[] { ("50", "50"), ("200", "200"), ("500", "500"), ("1000", "1000") },
+            () => S.ClipboardLimit.ToString(), v => S.ClipboardLimit = int.Parse(v));
+        TextRow("Don't record copies from these programs", "One process name per line. Password managers that mark copies as private are always skipped.",
+            () => S.ClipboardIgnoreApps, v => S.ClipboardIgnoreApps = v, multiline: true);
+
+        Group("Screenshots");
+        TextRow("Screenshot folder", @"Full path, e.g. C:\Users\Name\Desktop. Empty — Pictures\Screenshots\Isle.",
+            () => S.ScreenshotFolder, v => S.ScreenshotFolder = v);
+    }
+
+    private void Modules()
+    {
+        Header("Tabs & modules", "A hidden tab still opens with its hotkey.");
+        Group("Tabs");
+        Toggle("Clipboard", null, () => S.TabClipboard, v => S.TabClipboard = v);
+        Toggle("Shelf", null, () => S.TabShelf, v => S.TabShelf = v);
+        Toggle("Text", null, () => S.TabText, v => S.TabText = v);
+        Toggle("Note", "Notes, big timer and reminders", () => S.TabNotes, v => S.TabNotes = v);
+        Toggle("Weather", null, () => S.TabWeather, v => S.TabWeather = v);
+        Toggle("Calendar", "Month and upcoming events", () => S.TabCalendar, v => S.TabCalendar = v);
+        Toggle("Control", "Network, Bluetooth, dark theme, brightness and power", () => S.TabControl, v => S.TabControl = v);
+
+        Group("Shelf");
+        Toggle("File shelf", "Drop files on the island to keep them", () => S.ShelfModule, v => S.ShelfModule = v);
+
+        Group("Command bar");
+        Toggle("Find files", "Alt+Space finds files and folders by name", () => S.FileSearch, v => S.FileSearch = v);
+        TextRow("Where to look for files", "Full folder paths, one per line. Empty — desktop, documents, downloads, pictures, music and videos.",
+            () => S.SearchFolders, v => S.SearchFolders = v, multiline: true, placeholder: @"D:\Work", after: _island.RebuildFileIndex);
+        Seg("Web search", "Where “Search the web” goes", new[] { ("Google", "Google"), ("Bing", "Bing"), ("DuckDuckGo", "DuckDuckGo"), ("Yandex", "Yandex") },
+            () => S.SearchEngine, v => S.SearchEngine = v, below: true);
+    }
+
+    private void About()
+    {
+        Header("Updates & about");
+        Group();
+        Row("Isle", VersionText.Text + " " + L("· your own island for Windows"), null);
+        Row(L("Updates"), UpdateStatus(), SmallButton("Check now", () => _ = _island.CheckUpdatesAsync(true)));
+        Toggle("Check for updates automatically", "Once a day; a card asks before anything is installed", () => S.AutoUpdate, v => S.AutoUpdate = v);
+        TextRow("Update source", "GitHub repository with Isle releases (owner/name). Leave empty for the default.",
+            () => S.UpdateRepo, v => S.UpdateRepo = v, placeholder: "andrii/isle");
+        Row("Data folder", @"Settings, notes, clipboard and shelf — %AppData%\Isle", SmallButton("Open", _island.OpenDataFolder));
+        Row("Network", "Only weather (MET Norway, Open-Meteo), exchange rates (open.er-api.com) and phone transfer on your home Wi-Fi. Everything else stays on this PC.", null);
+    }
+
+    private string UpdateStatus()
+    {
+        var u = _island.Updates;
+        var cur = L("Version") + " " + u.Current.ToString(3);
+        if (u.Latest != null && u.Latest > u.Current) return cur + " · " + string.Format(L("{0} is available"), u.Latest.ToString(3));
+        return u.Error != null ? cur + " · " + L(u.Error) : cur;
+    }
+
+    // =====================================================================
+    //  Calendar
+    // =====================================================================
+
+    private static readonly string[] CalColors = { "#BF5AF2", "#0A84FF", "#30D158", "#FF9F0A", "#FF375F", "#64D2FF" };
+
+    private void CalendarSection()
+    {
+        Header("Calendar", "Isle reads calendars from their private iCal link: no sign-in, read-only, the link stays on this PC.");
+
+        Group("Your calendars");
+        foreach (var c in S.Calendars.ToList())
+        {
+            var cc = c;
+            var dot = new Border { Width = 12, Height = 12, CornerRadius = new CornerRadius(6), Margin = new Thickness(0, 0, 10, 0), Cursor = Cursors.Hand, ToolTip = L("Change colour") };
+            void Paint() { try { dot.Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(cc.Color)); } catch { } }
+            Paint();
+            dot.MouseLeftButtonUp += (_, _) =>
+            {
+                int i = Array.IndexOf(CalColors, cc.Color);
+                cc.Color = CalColors[(i + 1) % CalColors.Length];
+                Paint(); Changed(); _island.ReloadCalendar();
+            };
+            var on = new CheckBox { Style = (Style)FindResource("Switch"), IsChecked = cc.Enabled, Margin = new Thickness(0, 0, 10, 0) };
+            on.Click += (_, _) => { cc.Enabled = on.IsChecked == true; Changed(); _island.ReloadCalendar(); };
+            var del = SmallButton("Remove", () => { S.Calendars.Remove(cc); Changed(); _island.ReloadCalendar(); Show("Calendar"); });
+            var right = new StackPanel { Orientation = Orientation.Horizontal };
+            right.Children.Add(dot); right.Children.Add(on); right.Children.Add(del);
+            var host = new Uri(cc.Url.Replace("webcal://", "https://"), UriKind.RelativeOrAbsolute);
+            Row(cc.Name, host.IsAbsoluteUri ? host.Host : cc.Url, right);
+        }
+        if (S.Calendars.Count == 0 && _filter == null) Row("No calendars yet", "Add one below", null);
+        if (_island.Calendar.Error != null && _filter == null) Row("⚠ " + _island.Calendar.Error, null, null);
+
+        Group("Add a calendar");
+        if (Matches("Add a calendar", "google outlook icloud ics ical link"))
+        {
+            var name = Input("", false, L("Name, e.g. Work"));
+            var url = Input("", false, "https://calendar.google.com/calendar/ical/…/basic.ics");
+            var add = SmallButton("Add", () => { });
+            var status = new TextBlock { FontSize = 11.5, Foreground = Dim, Margin = new Thickness(0, 6, 0, 0), TextWrapping = TextWrapping.Wrap };
+            add.Click += async (_, _) =>
+            {
+                var u = url.Text.Trim();
+                if (!(u.StartsWith("http", StringComparison.OrdinalIgnoreCase) || u.StartsWith("webcal", StringComparison.OrdinalIgnoreCase)))
+                { status.Text = L("Paste the iCal link (it starts with https:// or webcal://)."); return; }
+                var src = new CalendarSource { Name = name.Text.Trim().Length > 0 ? name.Text.Trim() : L("Calendar"), Url = u,
+                                               Color = CalColors[S.Calendars.Count % CalColors.Length] };
+                S.Calendars.Add(src);
+                Changed();
+                status.Text = L("Loading…");
+                await _island.Calendar.RefreshAsync(S.Calendars);
+                Show("Calendar");
+            };
+            var stack = new StackPanel();
+            stack.Children.Add(name);
+            var dock = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
+            add.Margin = new Thickness(6, 0, 0, 0);
+            DockPanel.SetDock(add, Dock.Right);
+            dock.Children.Add(add);
+            dock.Children.Add(url);
+            stack.Children.Add(dock);
+            stack.Children.Add(status);
+            var saved = _filter; _filter = null;
+            Row("Add a calendar", null, null, stack);
+            _filter = saved;
+        }
+
+        Group("Where to find the link");
+        Row("Google Calendar", "calendar.google.com → ⚙ Settings → click your calendar on the left → Integrate calendar → copy “Secret address in iCal format”.",
+            SmallButton("Open", () => OpenUrl("https://calendar.google.com/calendar/r/settings")));
+        Row("Outlook / Microsoft 365", "outlook.com → ⚙ Settings → Calendar → Shared calendars → Publish a calendar → “Can view all details” → copy the ICS link.",
+            SmallButton("Open", () => OpenUrl("https://outlook.live.com/calendar/0/options/calendar/SharedCalendars")));
+        Row("iCloud", "Calendar app on iPhone or Mac → ⓘ next to the calendar → Public Calendar → share the link.", null);
+
+        Group("In the island");
+        Seg("Card before a meeting", "With a Join button for Meet, Zoom and Teams links",
+            new[] { ("Off", "0"), ("5 min", "5"), ("10 min", "10"), ("15 min", "15") },
+            () => S.CalendarLead.ToString(), v => S.CalendarLead = int.Parse(v));
+        Toggle("Next meeting in the pill", "Its name and the minutes left, 15 minutes before it starts", () => S.NextEventInPill, v => S.NextEventInPill = v);
+    }
+
+    private static void OpenUrl(string url)
+    {
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
+    }
+
+    // =====================================================================
+    //  Devices & focus
+    // =====================================================================
+
+    private void DevicesSection()
+    {
+        Header("Devices & focus");
+        Group("Batteries");
+        Toggle("Device batteries", "PlayStation and Xbox controllers, Bluetooth headphones and mice — on the Control tab, with a card when one runs low",
+            () => S.DeviceBatteries, v => S.DeviceBatteries = v);
+        Toggle("Controller in the pill", "Its charge next to the clock while a controller is connected", () => S.ControllerInPill, v => S.ControllerInPill = v);
+
+        Group("Focus");
+        Seg("Focus length", null, new[] { ("15 min", "15"), ("25 min", "25"), ("45 min", "45"), ("60 min", "60") },
+            () => S.FocusMinutes.ToString(), v => S.FocusMinutes = int.Parse(v));
+        Seg("Break length", null, new[] { ("5 min", "5"), ("10 min", "10"), ("15 min", "15") },
+            () => S.BreakMinutes.ToString(), v => S.BreakMinutes = int.Parse(v));
+        Toggle("Quiet while focusing", "Only reminders, timers, meetings and warnings show up", () => S.FocusSilence, v => S.FocusSilence = v);
+        Row("Start", "Also from the Control tab or the command bar (“focus”)", SmallButton("Start focus", () => _island.StartFocus()));
+    }
+
+    private void Quit_Click(object sender, RoutedEventArgs e) => _island.Quit();
+}
