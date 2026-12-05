@@ -10,7 +10,7 @@
     <AssemblyName>Isle</AssemblyName>
     <RootNamespace>Isle</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>0.5.5</Version>
+    <Version>0.5.6</Version>
     <!-- lighter at runtime: one GC thread instead of a background one, only the languages we ship -->
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
     <TieredPGO>true</TieredPGO>
@@ -22,6 +22,8 @@
     <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
     <PackageReference Include="QRCoder" Version="1.6.0" />
     <PackageReference Include="HidSharp" Version="2.1.0" />
+    <PackageReference Include="Whisper.net" Version="1.9.1" />
+    <PackageReference Include="Whisper.net.Runtime" Version="1.9.1" />
     <PackageReference Include="ZXing.Net" Version="0.16.9" />
     <PackageReference Include="System.Management" Version="8.0.0" />
     <PackageReference Include="System.Diagnostics.PerformanceCounter" Version="8.0.0" />
@@ -32,4 +34,8 @@
     <Resource Include="Assets\isle.png" />
   </ItemGroup>
 
+  <!-- Whisper's native engine ships as loose files the one-file release leaves out: carry them inside Isle.dll -->
+  <ItemGroup>
+    <EmbeddedResource Include="$(NuGetPackageRoot)whisper.net.runtime/1.9.1/build/win-x64/*.dll" LogicalName="whisper/%(Filename)%(Extension)" Visible="false" />
+  </ItemGroup>
 </Project>

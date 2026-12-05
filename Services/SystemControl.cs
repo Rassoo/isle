@@ -340,7 +340,15 @@ public class SystemControl
     private readonly List<PHYSICAL_MONITOR[]> _physical = new();
 
     /// <summary>Monitors that accept brightness over DDC/CI (slow: call off the UI thread).</summary>
+    private readonly object _monLock = new();
+
+    // two refreshes at once (the Control tab opening while its own refresh runs) used to tear the list apart
     public List<MonitorBrightness> Monitors()
+    {
+        lock (_monLock) return MonitorsCore();
+    }
+
+    private List<MonitorBrightness> MonitorsCore()
     {
         foreach (var arr in _physical) try { DestroyPhysicalMonitors((uint)arr.Length, arr); } catch { }
         _physical.Clear();

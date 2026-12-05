@@ -123,6 +123,208 @@ public partial class IslandWindow
 
     public bool IsExpanded => _expanded;
 
+    // ---------- Christmas lights: a string of little bulbs hanging under the island ----------
+
+    private static readonly Color[] BulbColors =
+    {
+        // the original's order: green, blue, pink, red, gold
+        Color.FromRgb(0x3C, 0xD0, 0x5A), Color.FromRgb(0x2E, 0x9B, 0xFF), Color.FromRgb(0xF2, 0x5C, 0xD0),
+        Color.FromRgb(0xFF, 0x3E, 0x4A), Color.FromRgb(0xFF, 0xC4, 0x3A)
+    };
+    private readonly List<(UIElement Glow, UIElement Bulb, double Phase, double Speed)> _bulbs = new();
+    private System.Windows.Threading.DispatcherTimer _twinkle, _garlandWait;
+    private double _garlandW, _garlandH;
+    private bool _garlandOpen;
+
+    private bool LightsOn
+    {
+        get
+        {
+            if (_hiddenForFullscreen) return false;
+            var d = DateTime.Today;
+            return _settings.ChristmasLights switch
+            {
+                "on" => true,
+                "off" => false,
+                _ => d.Month == 12 || (d.Month == 1 && d.Day <= 6)          // the season
+            };
+        }
+    }
+
+    /// <summary>While the island changes size the lights wait, then they're strung again for the new width.</summary>
+    private void GarlandSizeChanged()
+    {
+        if (!LightsOn) { if (_bulbs.Count > 0 || Garland.Children.Count > 0) ClearGarland(); return; }
+        if (Math.Abs(Pill.ActualWidth - _garlandW) < 0.5 && Math.Abs(Pill.ActualHeight - _garlandH) < 0.5) return;
+        // out of the way while the island grows or shrinks (the fade-in's hold on Opacity has to go first —
+        // before, the old lights stayed where they were and hung over the opening panel)
+        // a small change (the clock's width, another song) keeps the lights on and just re-strings them; only
+        // opening / closing the panel hides them for a moment
+        bool bigChange = _expanded != _garlandOpen || Math.Abs(Pill.ActualHeight - _garlandH) > 24 || Math.Abs(Pill.ActualWidth - _garlandW) > 120;
+        if (bigChange)
+        {
+            Garland.BeginAnimation(OpacityProperty, null);
+            Garland.Opacity = 0;
+        }
+        if (_garlandWait == null)
+        {
+            _garlandWait = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(160) };
+            _garlandWait.Tick += (_, _) =>
+            {
+                _garlandWait.Stop();
+                bool hidden = Garland.Opacity < 0.5;
+                BuildGarland();
+                if (hidden) Garland.BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(350)));
+            };
+        }
+        _garlandWait.Stop();
+        _garlandWait.Start();
+    }
+
+    /// <summary>Called when settings change or the island hides/shows: lights on or off.</summary>
+    private void ApplyLights()
+    {
+        if (!LightsOn) { ClearGarland(); return; }
+        _garlandW = -1;
+        GarlandSizeChanged();
+    }
+
+    private void ClearGarland()
+    {
+        _twinkle?.Stop();
+        _bulbs.Clear();
+        Garland.Children.Clear();
+        _garlandW = _garlandH = 0;
+    }
+
+    /// <summary>
+    /// Like the original Island: a thin green wire laid right on the island's outline — from high up the left side,
+    /// round the corner, along the whole bottom and up the right side — with little bulbs threaded on it, each in a
+    /// soft halo of its own colour: green, blue, pink, red, gold, over and over.
+    /// </summary>
+    private void BuildGarland()
+    {
+        _bulbs.Clear();
+        Garland.Children.Clear();
+        double w = Pill.ActualWidth, h = Pill.ActualHeight;
+        _garlandW = w; _garlandH = h; _garlandOpen = _expanded;
+        if (w < 80 || !LightsOn) return;
+        double l = Ear, rgt = w - Ear;
+        double big = _expanded ? Math.Clamp(_settings.PanelRadius, 10, 44) : 26;
+        double r = Capsule ? Math.Min(h / 2, _expanded ? big : h / 2) : Math.Min(h / 2, big);
+        r = Math.Min(r, (rgt - l) / 2);
+
+        // the wire: the island's whole outline except the top — for the notch it starts on the little curved "ear"
+        // where the island meets the top of the screen, so the corners aren't left bare
+        var wire = new StreamGeometry();
+        using (var c = wire.Open())
+        {
+            if (Capsule)
+            {
+                double o = r * (1 - Math.Cos(Math.PI / 4));
+                c.BeginFigure(new Point(l + o, o), false, false);                                    // upper-left, 45°
+                c.ArcTo(new Point(l, r), new Size(r, r), 0, false, SweepDirection.Counterclockwise, true, false);
+                if (h - 2 * r > 0.5) c.LineTo(new Point(l, h - r), true, false);
+                c.ArcTo(new Point(l + r, h), new Size(r, r), 0, false, SweepDirection.Counterclockwise, true, false);
+                c.LineTo(new Point(rgt - r, h), true, false);
+                c.ArcTo(new Point(rgt, h - r), new Size(r, r), 0, false, SweepDirection.Counterclockwise, true, false);
+                if (h - 2 * r > 0.5) c.LineTo(new Point(rgt, r), true, false);
+                c.ArcTo(new Point(rgt - o, o), new Size(r, r), 0, false, SweepDirection.Counterclockwise, true, false);
+            }
+            else
+            {
+                c.BeginFigure(new Point(Ear * 0.35, 1.2), false, false);                              // on the left ear
+                c.QuadraticBezierTo(new Point(l, 0.6), new Point(l, Math.Min(Ear, h - r)), true, false);
+                if (h - r > Ear) c.LineTo(new Point(l, h - r), true, false);
+                c.ArcTo(new Point(l + r, h), new Size(r, r), 0, false, SweepDirection.Counterclockwise, true, false);
+                c.LineTo(new Point(rgt - r, h), true, false);
+                c.ArcTo(new Point(rgt, h - r), new Size(r, r), 0, false, SweepDirection.Counterclockwise, true, false);
+                if (h - r > Ear) c.LineTo(new Point(rgt, Ear), true, false);
+                c.QuadraticBezierTo(new Point(rgt, 0.6), new Point(w - Ear * 0.35, 1.2), true, false);  // right ear
+            }
+        }
+        wire.Freeze();
+        var wireBrush = new SolidColorBrush(Color.FromArgb(0xC0, 0x4E, 0x8A, 0x46)); wireBrush.Freeze();
+        Garland.Children.Add(new System.Windows.Shapes.Path { Data = wire, Stroke = wireBrush, StrokeThickness = 1 });
+
+        // bulbs evenly along the wire, the first and last right at its ends (both corners lit the same)
+        var path = PathGeometry.CreateFromGeometry(wire);
+        double total = 0;
+        foreach (var f in path.GetFlattenedPathGeometry(0.5, ToleranceType.Absolute).Figures)
+        {
+            var prev = f.StartPoint;
+            foreach (var seg in f.Segments)
+            {
+                IEnumerable<Point> pts = seg switch
+                {
+                    PolyLineSegment pl => pl.Points,
+                    LineSegment ls => new[] { ls.Point },
+                    _ => Array.Empty<Point>()
+                };
+                foreach (var pt in pts) { total += (pt - prev).Length; prev = pt; }
+            }
+        }
+        if (total < 20) total = 2 * (h - r) + (rgt - l);          // rough length if measuring failed: only sets the spacing
+        (Point P, double Ang) At(double frac)
+        {
+            path.GetPointAtFractionLength(Math.Clamp(frac, 0, 1), out var p, out var tan);
+            return (p, Math.Atan2(tan.Y, tan.X) * 180 / Math.PI);      // the bead lies across the wire
+        }
+        int count = Math.Max(5, (int)Math.Round(total / 18));
+        double step = 1.0 / count;
+        var rnd = new Random(count * 7919);
+        for (int k = 0; k <= count; k++)
+        {
+            var (p, ang) = At(k * step);
+            var col = BulbColors[k % BulbColors.Length];
+            var halo = new RadialGradientBrush(new GradientStopCollection
+            {
+                new GradientStop(Color.FromArgb(0x70, col.R, col.G, col.B), 0),
+                new GradientStop(Color.FromArgb(0x28, col.R, col.G, col.B), 0.5),
+                new GradientStop(Color.FromArgb(0, col.R, col.G, col.B), 1)
+            });
+            halo.Freeze();
+            var glow = new System.Windows.Shapes.Ellipse { Width = 20, Height = 20, Fill = halo };
+            Canvas.SetLeft(glow, p.X - 10); Canvas.SetTop(glow, p.Y - 10);
+            // the bead: a little oval across the wire, lit from the middle
+            var beadBrush = new RadialGradientBrush(new GradientStopCollection
+            {
+                new GradientStop(Color.FromRgb((byte)Math.Min(255, col.R + 120), (byte)Math.Min(255, col.G + 120), (byte)Math.Min(255, col.B + 120)), 0),
+                new GradientStop(col, 0.6),
+                new GradientStop(Color.FromRgb((byte)(col.R * 0.75), (byte)(col.G * 0.75), (byte)(col.B * 0.75)), 1)
+            });
+            beadBrush.Freeze();
+            var bead = new System.Windows.Shapes.Ellipse { Width = 4.6, Height = 6.2, Fill = beadBrush, RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = new RotateTransform(ang) };
+            Canvas.SetLeft(bead, p.X - 2.3); Canvas.SetTop(bead, p.Y - 3.1);
+            Garland.Children.Add(glow);
+            Garland.Children.Add(bead);
+            _bulbs.Add((glow, bead, rnd.NextDouble() * Math.PI * 2, 0.5 + rnd.NextDouble() * 1.1));
+        }
+        if (_twinkle == null)
+        {
+            // ten soft steps a second: alive, still cheap to draw (only the lights' small area is redrawn)
+            _twinkle = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(100) };
+            _twinkle.Tick += (_, _) => Twinkle();
+        }
+        Twinkle();
+        _twinkle.Start();
+    }
+
+    private void Twinkle()
+    {
+        if (_bulbs.Count == 0 || !LightsOn) { _twinkle?.Stop(); return; }
+        // while the panel is open the lights hold still: they run all round it, and twinkling would mean redrawing
+        // the whole panel ten times a second
+        if (_expanded) return;
+        double t = Environment.TickCount64 / 1000.0;
+        foreach (var (glow, bulb, phase, speed) in _bulbs)
+        {
+            double v = 0.5 + 0.5 * Math.Sin(t * speed * 1.8 + phase);       // 0..1
+            glow.Opacity = 0.45 + 0.55 * v;          // a gentle breathing, never fully dark — like the original
+            bulb.Opacity = 0.8 + 0.2 * v;
+        }
+    }
+
     // ---------- clicks go through everything that isn't the pill itself ----------
     // The window is bigger than the pill (shadow, glow, the liquid edge reaching for the pointer). Those parts are
     // only drawn, but Windows would still give them the clicks — so Chrome tabs right next to or under the pill
@@ -274,6 +476,15 @@ public partial class IslandWindow
     private BitmapSource Thumb(FileInfo f)
     {
         if (_thumbCache.TryGetValue(f.FullName, out var c) && c.At == f.LastWriteTime) return c.Thumb;
+        var bmp = MakeThumb(f);
+        if (_thumbCache.Count > 40) _thumbCache.Clear();
+        _thumbCache[f.FullName] = (f.LastWriteTime, bmp);
+        return bmp;
+    }
+
+    /// <summary>A small picture of a screenshot or recording; safe to call off the UI thread (frozen result).</summary>
+    private static BitmapSource MakeThumb(FileInfo f)
+    {
         BitmapSource bmp = null;
         try
         {
@@ -293,27 +504,31 @@ public partial class IslandWindow
             }
         }
         catch { }
-        if (_thumbCache.Count > 40) _thumbCache.Clear();
-        _thumbCache[f.FullName] = (f.LastWriteTime, bmp);
         return bmp;
     }
 
     private FrameworkElement ShotTile(FileInfo f, double w, double h)
     {
         var path = f.FullName;
-        var thumb = Thumb(f);
+        // a big screenshot takes a moment to shrink: the tile shows right away and its picture fills in when ready
+        // (before, opening the Shelf waited for every one of them)
+        BitmapSource thumb = _thumbCache.TryGetValue(f.FullName, out var cached) && cached.At == f.LastWriteTime ? cached.Thumb : null;
         var grid = new Grid { Width = w, Height = h };
-        if (thumb != null)
-            grid.Children.Add(new Border { CornerRadius = new CornerRadius(9), Background = new ImageBrush(thumb) { Stretch = Stretch.UniformToFill } });
+        var pic = new Border { CornerRadius = new CornerRadius(9), Background = (Brush)FindResource("Card3") };
+        if (thumb != null) pic.Background = new ImageBrush(thumb) { Stretch = Stretch.UniformToFill };
         else
-            grid.Children.Add(new Border
+        {
+            var stamp = f.LastWriteTime;
+            _ = Task.Run(() => MakeThumb(f)).ContinueWith(t => Dispatcher.InvokeAsync(() =>
             {
-                CornerRadius = new CornerRadius(9), Background = (Brush)FindResource("Card3"),
-                Child = new TextBlock { Text = "", FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 18, Foreground = (Brush)FindResource("FgDim"),
-                                        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
-            });
+                if (_thumbCache.Count > 40) _thumbCache.Clear();
+                _thumbCache[path] = (stamp, t.Result);
+                if (t.Result != null) pic.Background = new ImageBrush(t.Result) { Stretch = Stretch.UniformToFill };
+            }));
+        }
+        grid.Children.Add(pic);
         grid.Children.Add(new Border { CornerRadius = new CornerRadius(9), BorderBrush = (Brush)FindResource("Ink33"), BorderThickness = new Thickness(1) });
-        if (path.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) && thumb != null)
+        if (path.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase))
             grid.Children.Add(new Border
             {
                 Width = 22, Height = 22, CornerRadius = new CornerRadius(11), Background = new SolidColorBrush(Color.FromArgb(0xB0, 0, 0, 0)),
@@ -535,7 +750,7 @@ public partial class IslandWindow
     {
         if (_recorder != null) return;
         var path = System.IO.Path.Combine(ShotsFolder, $"Recording {DateTime.Now:yyyy-MM-dd HHmmss}.mp4");
-        var rec = new ScreenRecorder(r.X, r.Y, r.Width, r.Height, path, _settings.RecordFps, _settings.RecordCursor, _settings.RecordAudio) { MicId = _settings.MicDevice };
+        var rec = new ScreenRecorder(r.X, r.Y, r.Width, r.Height, path, _settings.RecordFps, _settings.RecordCursor, _settings.RecordAudio) { MicId = _settings.MicDevice, MicIds = _settings.RecordMic };
         try
         {
             // the REC pill itself must not end up in the video

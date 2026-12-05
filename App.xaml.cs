@@ -9,6 +9,28 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        if (e.Args.Length >= 2 && e.Args[0] == "--voice-test")
+        {
+            // diagnostics: Isle.exe --voice-test speech.wav [model] → speech.wav.txt
+            string res;
+            try { res = Services.VoiceService.TestFile(e.Args[1], e.Args.Length > 2 ? e.Args[2] : "base"); }
+            catch (Exception ex) { res = "ERROR " + ex; }
+            try { File.WriteAllText(e.Args[1] + ".txt", res); } catch { }
+            Shutdown(); return;
+        }
+        if (e.Args.Length >= 2 && e.Args[0] == "--song-test")
+        {
+            // diagnostics: Isle.exe --song-test result.txt → what this PC is playing, via Shazam
+            string res;
+            try
+            {
+                var (m, err) = Task.Run(() => Services.SongService.RecognizeAsync(null, false, "", null)).GetAwaiter().GetResult();
+                res = m != null ? $"{m.Artist} — {m.Title} | {m.Album} | {m.Spotify} | {m.Apple} | {m.CoverUrl}" : "no match, error: " + (err ?? "none");
+            }
+            catch (Exception ex) { res = "ERROR " + ex; }
+            try { File.WriteAllText(e.Args[1], res); } catch { }
+            Shutdown(); return;
+        }
         _single = new Mutex(true, "Isle.SingleInstance.v1", out bool first);
         if (!first && e.Args.Contains("--updated"))
         {

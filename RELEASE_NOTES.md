@@ -1,19 +1,32 @@
-## Isle 0.5.5 — now open source
-
-Isle's full source code is now in this repository under the MIT license.
+## Isle 0.5.6
 
 **New**
-- Calendar: drag plans to move or resize them, compact editor (Enter saves), plans from pasted text, emails and .ics files, "Join" when a meeting starts, today's plans on Home
-- Screen recording with PC sound and microphone, for one screen or all of them
-- Little screenshot island after every screenshot — also for Print Screen, Snipping Tool, Lightshot, ShareX and others
-- Mouse and headset batteries over Logitech receivers, with a choice of how the battery looks in the pill
-- Calls and notifications from Telegram, Discord and others as island cards, answer calls from the island
-- Phone remote at `isle.local`, monitor arrangement with smooth mouse between screens
+- 🎙️ **Voice** (Settings → Voice). Speech is understood right on your PC — nothing is sent anywhere; the speech model (142 MB) downloads once, the first time you use it
+  - **Dictation** — Ctrl+Alt+H, speak, and the text is typed wherever your cursor is. English, Ukrainian, Russian, French and more
+  - **Voice commands** — Ctrl+Alt+K: "next song", "volume 30", "timer 10 minutes", "remind me in 20 minutes to call mum", "plan gym tomorrow 18:00", "screenshot", "open Telegram", "search …"
+  - **What's this song?** — Ctrl+Alt+N names the song playing on your PC or around you. Free, no account: found with Shazam (only a fingerprint of the sound is sent). Optional AudD key as a backup
+  - **The microphone dot** in the pill grows and glows when it hears you in a call
+- 🎄 **Christmas lights** like the original Island: a thin wire on the island's edge — from the top corners, down the sides and along the whole bottom — with little twinkling bulbs. On by itself in December and until 6 January (Settings → Appearance)
+- **Date in the pill**: the day of the week, the date or both before the clock — also while music plays (Settings → Collapsed pill)
+- **Microphones for recordings**: one or several at once, recorded together — in Settings or right on the recording bar
+- **Files from the phone** have their own list in the phone card, no longer mixed into the Shelf
+- **Monitor switcher on any screen**: right-click it to choose the monitor (handy with three or more)
+- **More mouse batteries**: mice that report their charge the standard way; for others, Settings → Devices & batteries → **Device report**
+- **Apple Music**: the artist and album are shown properly
+- **Settings, regrouped**: General · Look · Notifications · Features · Screens · System. Every setting lives in one place; Downloads and Focus have their own pages, rain warnings moved to Weather, battery cards to Devices & batteries
 
 **Faster and fixed**
-- Lighter opening with the Soft / Mirror / Fill players, smoother Settings, quicker song changes
-- Clicks go through around the pill (browser tabs under it work again)
-- Less work while a game or video is full screen
-- Fixed wrong mouse battery readings and false low-battery warnings
+- Timers started by voice (or restarted from a card) show in the Notes tab, where they can be paused and stopped; say "stop the timer" to cancel one
+- The countdown ring in the pill is a clean full circle again (it was off-centre and clipped)
+- Screenshots: selecting an area is much lighter, especially with big or several screens (no more lag and freezes)
+- Screen recording reuses its frame memory: smoother, especially in 4K
+- The Shelf opens instantly: screenshot and phone-photo previews load in the background
+- Connecting the phone no longer freezes the island
+- The little screenshot island springs out of the big one and goes back into it
+- Smooth mouse with three or more screens of different sizes: the pointer no longer gets stuck where a smaller screen ends
+- Control tab: fixed a crash when the monitor list refreshed twice at once
+- A microphone unplugged during a recording no longer closes Isle
+- Calendar: moving a repeating plan also moves its skipped days; words like "Marathon" are no longer read as March
+- Christmas lights don't hang over the panel while it opens and don't flicker when the pill changes width
 
 Download **Isle.exe** and run it. Windows may say "Windows protected your PC" → More info → Run anyway (the app isn't code-signed).

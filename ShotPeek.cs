@@ -29,6 +29,41 @@ public class ShotPeek : Window
 
     public static void CloseCurrent() => _current?.Close();
 
+    private Border _body;
+    private ScaleTransform _scale;
+    private TranslateTransform _move;
+    private string _side = "right";
+    private bool _leaving;
+
+    private void Appear()
+    {
+        var spring = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.45 };
+        var glide = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var t = TimeSpan.FromMilliseconds(460);
+        _body.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(200)));
+        _scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.35, 1, t) { EasingFunction = spring });
+        _scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.35, 1, t) { EasingFunction = spring });
+        _move.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(380)) { EasingFunction = glide });
+        _move.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(380)) { EasingFunction = glide });
+    }
+
+    /// <summary>Goes back into the big island, then closes.</summary>
+    private void Dismiss()
+    {
+        if (_leaving) return;
+        _leaving = true;
+        _life.Stop();
+        var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
+        var t = TimeSpan.FromMilliseconds(220);
+        var fade = new DoubleAnimation(0, t) { EasingFunction = ease };
+        fade.Completed += (_, _) => Close();
+        _body.BeginAnimation(OpacityProperty, fade);
+        _scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.4, t) { EasingFunction = ease });
+        _scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.4, t) { EasingFunction = ease });
+        _move.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(_side == "left" ? 30 : _side == "below" ? 0 : -30, t) { EasingFunction = ease });
+        _move.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(_side == "below" ? -18 : 0, t) { EasingFunction = ease });
+    }
+
     private ShotPeek(string path, BitmapSource thumb, string title, string sub, Rect island, int seconds, string side, double size)
     {
         _path = path;
@@ -65,7 +100,7 @@ public class ShotPeek : Window
             if (down == null) return;
             down = null;
             Services.LauncherService.Open(_path);
-            Close();
+            Dismiss();
         };
 
         var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 6, 0), MaxWidth = 170 };
@@ -90,19 +125,25 @@ public class ShotPeek : Window
         var row = new StackPanel { Orientation = Orientation.Horizontal };
         row.Children.Add(pic);
         row.Children.Add(text);
-        row.Children.Add(Glyph("", "Show in folder", () => { try { System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{_path}\""); } catch { }; Close(); }));
-        row.Children.Add(Glyph("", "Close", Close));
+        row.Children.Add(Glyph("", "Show in folder", () => { try { System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{_path}\""); } catch { }; Dismiss(); }));
+        row.Children.Add(Glyph("", "Close", Dismiss));
 
         var body = new Border
         {
             Background = new SolidColorBrush(Color.FromRgb(0, 0, 0)), CornerRadius = new CornerRadius(20), Padding = new Thickness(6, 6, 8, 6), Child = row,
-            Margin = new Thickness(10), RenderTransformOrigin = new Point(0, 0.5), RenderTransform = new ScaleTransform(0.85, 0.85), Opacity = 0,
+            Margin = new Thickness(10), RenderTransformOrigin = new Point(0, 0.5), Opacity = 0,
             Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 14, ShadowDepth = 2, Opacity = 0.45 }
         };
         if (Math.Abs(size - 1) > 0.01) body.LayoutTransform = new ScaleTransform(size, size);
         // dragging the black part moves the little island itself
         body.MouseLeftButtonDown += (_, e) => { if (e.OriginalSource == body || e.OriginalSource is TextBlock) try { DragMove(); } catch { } };
         Content = body;
+        _body = body;
+        _scale = new ScaleTransform(0.35, 0.35);
+        _move = new TranslateTransform();
+        var tg = new TransformGroup(); tg.Children.Add(_scale); tg.Children.Add(_move);
+        body.RenderTransform = tg;
+        Left = -32000;      // off screen until it's placed: no flash in the corner
 
         Loaded += (_, _) =>
         {
@@ -126,17 +167,19 @@ public class ShotPeek : Window
                     Top = island.Top * k - 10 + Math.Max(0, (island.Height * k - (ActualHeight - 20)) / 2);
                     break;
             }
-            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-            body.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(180)));
-            ((ScaleTransform)body.RenderTransform).BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(260)) { EasingFunction = ease });
-            ((ScaleTransform)body.RenderTransform).BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(260)) { EasingFunction = ease });
+            _side = side;
+            // it starts small, tucked against the big island, then springs out of it
+            _move.X = side == "left" ? 40 : side == "below" ? 0 : -40;
+            _move.Y = side == "below" ? -24 : 0;
+            // the first frames go out only once the window is really on screen — before, the animation ran unseen
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(Appear));
         };
         SourceInitialized += (_, _) => Native.HideFromCapture(new WindowInteropHelper(this).Handle, true);
 
         if (seconds > 0)
         {
             _life.Interval = TimeSpan.FromSeconds(seconds);
-            _life.Tick += (_, _) => { if (!IsMouseOver) Close(); };
+            _life.Tick += (_, _) => { if (!IsMouseOver) Dismiss(); };
             _life.Start();
             MouseLeave += (_, _) => { _life.Stop(); _life.Interval = TimeSpan.FromSeconds(Math.Min(seconds, 3)); _life.Start(); };
         }

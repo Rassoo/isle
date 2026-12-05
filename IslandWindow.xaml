@@ -22,6 +22,9 @@
                 </Path.Effect>
             </Path>
 
+            <!-- Christmas lights hanging under the island (drawn in code) -->
+            <Canvas x:Name="Garland" IsHitTestVisible="False" HorizontalAlignment="Left" VerticalAlignment="Top" ClipToBounds="False"/>
+
             <Grid x:Name="PillContent" Margin="10,0,10,0">
 
                 <!-- thin music progress line along the bottom of the pill -->
@@ -74,9 +77,9 @@
                         <Border x:Name="CompactArtBox" Width="19" Height="19" CornerRadius="5" Visibility="Collapsed"/>
                         <TextBlock x:Name="CompactIcon" FontSize="13" VerticalAlignment="Center" HorizontalAlignment="Center"/>
                         <Image x:Name="CompactWx" Width="16" Height="16" Visibility="Collapsed" VerticalAlignment="Center" HorizontalAlignment="Center"/>
-                        <Grid x:Name="RingHost" Width="17" Height="17" Visibility="Collapsed">
+                        <Grid x:Name="RingHost" Width="18" Height="18" Visibility="Collapsed" UseLayoutRounding="True" VerticalAlignment="Center" HorizontalAlignment="Center">
                             <Ellipse Stroke="{DynamicResource Ink38}" StrokeThickness="2"/>
-                            <Path x:Name="RingArc" StrokeThickness="2" Stroke="#FF9F0A" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                            <Path x:Name="RingArc" Width="18" Height="18" StrokeThickness="2" Stroke="#FF9F0A" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
                         </Grid>
                     </Grid>
 
@@ -755,7 +758,38 @@
                                             <TextBlock x:Name="PhoneAddr" FontSize="11.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,7,0,0"/>
                                             <TextBlock x:Name="PhoneAlt" FontSize="10.5" Foreground="#0A84FF" Cursor="Hand" HorizontalAlignment="Center" Margin="0,2,0,0"
                                                        MouseLeftButtonUp="PhoneAlt_Click"/>
+                                            <TextBlock x:Name="PhoneBackToFiles" FontSize="10.5" Foreground="#0A84FF" Cursor="Hand" HorizontalAlignment="Center" Margin="0,4,0,0"
+                                                       Visibility="Collapsed" MouseLeftButtonUp="PhoneShowFiles_Click"/>
                                         </StackPanel>
+                                        <!-- what the phone sent: its own little list, not mixed into the Shelf -->
+                                        <DockPanel x:Name="PhoneFilesBox" Visibility="Collapsed" Margin="8,6,6,6">
+                                            <DockPanel DockPanel.Dock="Top" Margin="2,0,0,4">
+                                                <Button DockPanel.Dock="Right" Style="{StaticResource GlyphButton}" Content="&#xE74D;" FontSize="10" Padding="5,3" ToolTip="Clear the list (the files stay in the folder)" Click="PhoneFilesClear_Click"/>
+                                                <Button DockPanel.Dock="Right" Style="{StaticResource GlyphButton}" Content="&#xE838;" FontSize="10" Padding="5,3" ToolTip="Folder" Click="PhoneFilesFolder_Click"/>
+                                                <Button x:Name="PhoneCodeBtn" DockPanel.Dock="Right" Style="{StaticResource GlyphButton}" Content="&#xED14;" FontSize="10" Padding="5,3" ToolTip="Show the code" Click="PhoneShowCode_Click"/>
+                                                <TextBlock x:Name="PhoneFilesTitle" Text="From phone" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            </DockPanel>
+                                            <ListBox x:Name="PhoneList" Style="{StaticResource IsleList}" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                                     PreviewMouseLeftButtonDown="PhoneList_Down" PreviewMouseMove="PhoneList_Move" PreviewMouseLeftButtonUp="PhoneList_Up"
+                                                     MouseRightButtonUp="PhoneList_Right">
+                                                <ListBox.ItemsPanel>
+                                                    <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+                                                </ListBox.ItemsPanel>
+                                                <ListBox.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Border Width="50" Height="50" CornerRadius="9" Margin="0,0,5,5" ClipToBounds="True" Cursor="Hand" ToolTip="{Binding Name}"
+                                                                Background="{DynamicResource Ink14}">
+                                                            <Grid>
+                                                                <Rectangle RadiusX="9" RadiusY="9" Visibility="{Binding PictureVis}">
+                                                                    <Rectangle.Fill><ImageBrush ImageSource="{Binding Thumb}" Stretch="UniformToFill"/></Rectangle.Fill>
+                                                                </Rectangle>
+                                                                <Image Source="{Binding BigIcon}" Width="30" Height="30" Visibility="{Binding IconVis}"/>
+                                                            </Grid>
+                                                        </Border>
+                                                    </DataTemplate>
+                                                </ListBox.ItemTemplate>
+                                            </ListBox>
+                                        </DockPanel>
                                     </Grid>
                                 </DockPanel>
                             </Border>

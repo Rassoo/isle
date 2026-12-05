@@ -29,6 +29,7 @@ public sealed class ScreenRecorder
     private readonly int _srcW, _srcH;              // what is grabbed; _w/_h is what's encoded (smaller for very wide areas)
     private readonly bool _cursor;
     private readonly Stopwatch _clock = new();
+    private readonly ConcurrentBag<byte[]> _pool = new();
     private readonly BlockingCollection<(byte[] Px, TimeSpan At)> _queue = new(new ConcurrentQueue<(byte[], TimeSpan)>(), 12);
     private readonly BlockingCollection<(byte[] Pcm, TimeSpan At)> _audioQ = new(new ConcurrentQueue<(byte[], TimeSpan)>(), 400);
     private readonly string _audio;                 // "none", "pc", "mic", "pcmic"
@@ -85,7 +86,10 @@ public sealed class ScreenRecorder
         {
             // what the PC plays and/or the microphone, mixed; a device that can't be opened is just left out
             if (_audio is "pc" or "pcmic") try { _taps.Add(new AudioTap(true) { Label = "pc" }); } catch (Exception ex) { AudioInfo += " pc-fail:" + ex.Message; }
-            if (_audio is "mic" or "pcmic") try { _taps.Add(new AudioTap(false, MicDevice()) { Label = "mic", Gain = 1.4f }); } catch (Exception ex) { AudioInfo += " mic-fail:" + ex.Message; }
+            // one or several microphones (e.g. a headset and a desk mic), all mixed in
+            if (_audio is "mic" or "pcmic")
+                foreach (var dev in MicDevices())
+                    try { _taps.Add(new AudioTap(false, dev) { Label = "mic", Gain = 1.4f }); } catch (Exception ex) { AudioInfo += " mic-fail:" + ex.Message; }
             foreach (var t in _taps) try { t.Start(); } catch (Exception ex) { AudioInfo += $" {t.Label}-start-fail:" + ex.Message; }
         }
         _clock.Start();
@@ -137,6 +141,8 @@ public sealed class ScreenRecorder
             {
                 var sample = MediaStreamSample.CreateFromBuffer(f.Px.AsBuffer(), f.At);
                 sample.Duration = TimeSpan.FromSeconds(1.0 / _fps);
+                var px = f.Px;
+                sample.Processed += (_, _) => { if (_pool.Count < 16) _pool.Add(px); };     // the frame's memory is used again
                 args.Request.Sample = sample;
             }
             else args.Request.Sample = null;   // finished
@@ -151,6 +157,11 @@ public sealed class ScreenRecorder
     {
         long made = 0;
         var mix = new float[AudioTap.Rate];
+        try { PumpLoop(); }
+        catch { }       // a sound device that disappears mid-recording must not take Isle down with it
+
+        void PumpLoop()
+        {
         while (!_stop)
         {
             Thread.Sleep(20);
@@ -168,10 +179,24 @@ public sealed class ScreenRecorder
             _audioQ.TryAdd((pcm, TimeSpan.FromSeconds(made / (double)AudioTap.Rate)));
             made += frames;
         }
+        }
     }
 
     /// <summary>The microphone chosen in Isle's Sound settings, else the one Windows uses for calls (the one people talk into).</summary>
     public string MicId { get; set; }
+
+    /// <summary>Microphones to record: ids separated by "|", empty = the default one.</summary>
+    public string MicIds { get; set; }
+
+    private List<NAudio.CoreAudioApi.MMDevice> MicDevices()
+    {
+        var list = new List<NAudio.CoreAudioApi.MMDevice>();
+        var en = new NAudio.CoreAudioApi.MMDeviceEnumerator();
+        foreach (var id in (MicIds ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries))
+            try { list.Add(en.GetDevice(id)); } catch { }
+        if (list.Count == 0) try { list.Add(MicDevice()); } catch { }
+        return list;
+    }
 
     private NAudio.CoreAudioApi.MMDevice MicDevice()
     {
@@ -207,7 +232,9 @@ public sealed class ScreenRecorder
                 if (_w == _srcW && _h == _srcH) BitBlt(mem, 0, 0, _w, _h, screen, _x, _y, 0x00CC0020);
                 else { SetStretchBltMode(mem, 4 /*HALFTONE*/); StretchBlt(mem, 0, 0, _w, _h, screen, _x, _y, _srcW, _srcH, 0x00CC0020); }
                 if (_cursor) DrawCursor(mem);
-                var px = new byte[size];
+                // frames reuse a few big buffers instead of a new one each time (a 4K frame is 33 MB; 60 a second
+                // of fresh ones kept the memory cleaner busy and made the recording stutter)
+                if (!_pool.TryTake(out var px) || px.Length != size) px = new byte[size];
                 Marshal.Copy(bits, px, 0, size);
                 if (FirstFrame == null)
                 {
@@ -220,7 +247,7 @@ public sealed class ScreenRecorder
                     FirstFrame = b;
                 }
                 if (_queue.TryAdd((px, now))) Frames++;
-                else Dropped++;                      // the encoder is busy: skip a frame rather than stall
+                else { Dropped++; _pool.Add(px); }   // the encoder is busy: skip a frame rather than stall
             }
         }
         catch { }

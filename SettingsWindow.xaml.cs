@@ -61,22 +61,25 @@ public partial class SettingsWindow : Window
 
         _sections = new (string, string, string, Action, string)[]
         {
+            ("Behaviour", "General", "\uE713", Behaviour, "General"),
+            ("Hotkeys", "Hotkeys", "\uE765", Hotkeys, "General"),
             ("Appearance", "Appearance", "\uE790", Appearance, "Look"),
             ("Pill", "Collapsed pill", "\uE7F4", PillSection, "Look"),
             ("Panel", "Open panel", "\uE8A1", PanelSection, "Look"),
+            ("Modules", "Tabs & modules", "\uECA5", Modules, "Look"),
             ("Position", "Size & position", "\uE740", PositionSection, "Look"),
-            ("Behaviour", "General", "\uE713", Behaviour, "Behaviour"),
-            ("Hotkeys", "Hotkeys", "\uE765", Hotkeys, "Behaviour"),
-            ("Live", "Notifications & cards", "\uE7E7", Live, "Behaviour"),
+            ("Live", "Notifications & cards", "\uE7E7", Live, "Notifications"),
+            ("Downloads", "Downloads", "\uE896", DownloadsSection, "Notifications"),
             ("Sound", "Sound & music", "\uE767", Sound, "Features"),
-            ("Weather", "Weather", "\uE706", Weather, "Features"),
-            ("Calendar", "Calendar", "\uE787", CalendarSection, "Features"),
-            ("Devices", "Devices & focus", "\uE7FC", DevicesSection, "Features"),
-            ("Clipboard", "Clipboard", "\uE77F", ClipboardSection, "Features"),
+            ("Voice", "Voice", "\uE720", VoiceSection, "Features"),
             ("Screenshots", "Screenshots & recording", "\uE722", ScreenshotsSection, "Features"),
-            ("Modules", "Tabs & modules", "\uECA5", Modules, "Features"),
-            ("Layouts", "Window layouts", "\uF0E2", WindowLayouts, "System"),
-            ("Monitors", "Monitors", "\uE7F8", MonitorsSection, "System"),
+            ("Clipboard", "Clipboard", "\uE77F", ClipboardSection, "Features"),
+            ("Calendar", "Calendar", "\uE787", CalendarSection, "Features"),
+            ("Weather", "Weather", "\uE706", Weather, "Features"),
+            ("Devices", "Devices & batteries", "\uE7FC", DevicesSection, "Features"),
+            ("Focus", "Focus", "\uE916", FocusSection, "Features"),
+            ("Monitors", "Monitors", "\uE7F8", MonitorsSection, "Screens"),
+            ("Layouts", "Window layouts", "\uF0E2", WindowLayouts, "Screens"),
             ("About", "Updates & about", "\uE946", About, "System"),
         };
         if (!_sections.Any(x => x.Key == _section)) _section = "Appearance";
@@ -559,11 +562,12 @@ public partial class SettingsWindow : Window
             () => S.IslandTheme, v => S.IslandTheme = v);
         ColorRow();
 
+        Seg("Christmas lights", "Little coloured bulbs twinkling under the island. Auto: in December and until 6 January",
+            new[] { ("Auto", "auto"), ("On", "on"), ("Off", "off") }, () => S.ChristmasLights, v => S.ChristmasLights = v);
         Group("Music effects");
         Toggle("Liquid edge", "While music plays the bottom edge moves with the sound: higher when it's loud, a punch on every bass hit",
             () => S.LiquidEdge, v => S.LiquidEdge = v);
         Toggle("Colours from the album cover", "While music plays the pill glows in the cover's colour", () => S.AlbumColors, v => S.AlbumColors = v);
-        Toggle("Show when music plays on another device", "Spotify Connect, a speaker, casting: a device icon instead of the bars, and a tag in the player", () => S.ElsewhereBadge, v => S.ElsewhereBadge = v);
 
         Group("Transparency");
         SliderRow("Collapsed island", "The pill and its cards", 0, 80,
@@ -579,18 +583,18 @@ public partial class SettingsWindow : Window
         Group("When nothing is happening");
         Toggle("Clock", null, () => S.ShowClock, v => S.ShowClock = v);
         Toggle("Seconds", "21:05:09 instead of 21:05", () => S.ShowSeconds, v => S.ShowSeconds = v);
+        // the choices show today, in the island's language
+        var lc = Loc.Culture; var today = DateTime.Now;
+        string dd = lc.TextInfo.ToTitleCase(today.ToString("ddd", lc).TrimEnd('.')), dm = today.ToString("d MMM", lc).TrimEnd('.');
+        Seg("Date", "Before the clock: the day of the week, the date, or both",
+            new[] { ("Off", "off"), (dd, "day"), (dm, "date"), (dd + " " + dm, "both"), (lc.TextInfo.ToTitleCase(today.ToString("dddd", lc)) + " " + dm, "full") },
+            () => S.PillDate, v => S.PillDate = v, below: true);
         Seg("Time format", null, new[] { ("Auto", "Auto"), ("24 h", "24"), ("12 h", "12") }, () => S.TimeFormat, v => S.TimeFormat = v);
         Toggle("Temperature", null, () => S.TempInPill, v => S.TempInPill = v);
         Toggle("Battery", "On computers with a battery", () => S.ShowBattery, v => S.ShowBattery = v);
         Toggle("Keyboard layout", "EN, UK… of the window you're typing in", () => S.LayoutInPill, v => S.LayoutInPill = v);
-        Dropdown("Battery in the pill", "A small icon and the charge next to the clock while that device is connected",
-            () => new List<(string, string)> { (L("Off"), "off"), (L("Controller"), "gamepad"), (L("Mouse"), "mouse"), (L("Keyboard"), "keyboard"), (L("Headphones"), "headset"), (L("Whichever is lowest"), "any") },
-            () => S.BatteryInPill, v => S.BatteryInPill = v);
-        Seg("How it looks", "Device icon and %, a battery that empties, both, or just the icon coloured by its charge",
-            new[] { ("Icon %", "icon"), ("Battery %", "battery"), ("Icon + battery", "both"), ("Icon", "only") },
-            () => S.BatteryPillStyle, v => S.BatteryPillStyle = v);
-        Toggle("Next meeting in the pill", "Its name and the minutes left, 15 minutes before it starts", () => S.NextEventInPill, v => S.NextEventInPill = v);
-        Toggle("Today's plans on Home", "A thin strip under the apps with the next plans of the day", () => S.TodayOnHome, v => S.TodayOnHome = v);
+        if (_filter == null)
+            Row("More in the pill", "A device's battery: Devices & batteries. Your next meeting: Calendar.", null);
 
         Group("While music plays");
         Seg("Pill while music plays", "Song: cover, song, artist, weather, time and a thin progress line. Lyrics: the line being sung. Normal: time and weather.",
@@ -708,7 +712,7 @@ public partial class SettingsWindow : Window
         Group("Input switcher");
         Toggle("Monitor switcher", "A small second island on the other screen that switches a monitor between the PC and another device — a console, a laptop (HDMI / DisplayPort). Right-click an input to rename it.",
             () => S.MonitorSwitcher, v => S.MonitorSwitcher = v);
-        Dropdown("Switcher sits on", null,
+        Dropdown("Switcher sits on", "With three or more screens, pick one — or right-click the switcher itself",
             () =>
             {
                 var list = new List<(string, string)> { ("The other monitor", "") };
@@ -873,6 +877,9 @@ public partial class SettingsWindow : Window
         ("ColorPicker", "Colour picker", null, "Screen"),
         ("RecordScreen", "Record the screen", "An area or a whole monitor to MP4 · press again to stop", "Screen"),
         ("DrawOnScreen", "Draw on the screen", "Pen, arrows, boxes on top of everything · Esc closes", "Screen"),
+        ("Dictate", "Dictation", "Speak — the text is typed where you are · stops when you're quiet", "Voice"),
+        ("VoiceCommand", "Voice command", "\"Next song\", \"timer 5 minutes\", \"open Spotify\"…", "Voice"),
+        ("WhatSong", "What's this song?", "Listens and names the song", "Voice"),
         ("PastePlain", "Paste without formatting", "Text from Word or a website without fonts and colours", "Other"),
         ("MicMute", "Microphone: mute / unmute", "The microphone chosen in Sound, or all of them", "Other"),
         ("ClickThrough", "Click-through mode: on / off", null, "Other"),
@@ -947,12 +954,39 @@ public partial class SettingsWindow : Window
         _recordingButton = null;
     }
 
+    private void VoiceSection()
+    {
+        Header("Voice", "Dictation, voice commands and song recognition. Speech is understood on this PC and never leaves it. To name a song, only its fingerprint goes to Shazam.");
+        Group("Speech");
+        Seg("Quality", "Fast: a 142 MB model, quick on any PC. Accurate: 466 MB, better with accents and Ukrainian / Russian — a little slower",
+            new[] { ("Fast", "base"), ("Accurate", "small") }, () => S.VoiceModel, v => S.VoiceModel = v);
+        Seg("Language", "Auto works for most; choosing yours helps with short phrases",
+            new[] { ("Auto", "auto"), ("English", "en"), ("Українська", "uk"), ("Русский", "ru"), ("Français", "fr") },
+            () => S.VoiceLanguage, v => S.VoiceLanguage = v, below: true);
+        Dropdown("Microphone", null,
+            () => new List<(string, string)> { (L("Windows' default microphone"), "") }.Concat(_island.Audio.Microphones().Select(d => (d.Name, d.Id))).ToList(),
+            () => S.VoiceMic, v => S.VoiceMic = v);
+        Row("How to use", string.Format(L("Dictation: {0} — speak, and the text is typed where your cursor is. Voice command: {1} — \"next song\", \"volume 30\", \"timer 10 minutes\", \"remind me in 20 minutes to call mum\", \"plan gym tomorrow 18:00\", \"screenshot\", \"open Telegram\", \"search …\". Both stop by themselves when you're quiet."),
+            HotkeyText("Dictate"), HotkeyText("VoiceCommand")), null);
+
+        Group("What's this song?");
+        Seg("Listen to", "Found with Shazam, free. What this PC plays (a video, a stream), or the room around you through the microphone",
+            new[] { ("This PC", "pc"), ("Microphone", "mic") }, () => S.SongSource, v => S.SongSource = v);
+        TextRow("Backup: AudD key", "Optional. Songs are found with Shazam, free. If Shazam can't be reached or doesn't know the song, AudD is asked too — sign up at dashboard.audd.io (300 searches free) and paste your API token here.",
+            () => S.AudDToken, v => S.AudDToken = v.Trim(), placeholder: "api_token");
+        Row("Shortcut", string.Format(L("{0}, or say \"what's this song\" as a voice command."), HotkeyText("WhatSong")), null);
+
+    }
+
+    private string HotkeyText(string action) => S.Hotkeys.TryGetValue(action, out var k) && !string.IsNullOrEmpty(k) ? k : L("no shortcut");
+
     private void Sound()
     {
         Header("Sound & music");
         Group("Music");
         Toggle("Song lyrics", "Lines in time with the music on Home and in the \"Lyrics\" pill. Taken from the open LRCLIB database (lrclib.net), only for the song that is playing.",
             () => S.Lyrics, v => S.Lyrics = v);
+        Toggle("Show when music plays on another device", "Spotify Connect, a speaker, casting: a device icon instead of the bars, and a tag in the player", () => S.ElsewhereBadge, v => S.ElsewhereBadge = v);
         Group("Volume");
         Seg("The volume slider controls", "The whole system, or only the player shown on Home (e.g. just Spotify)",
             new[] { ("System", "System"), ("Selected player", "Player") },
@@ -1029,33 +1063,36 @@ public partial class SettingsWindow : Window
             Row("Telegram", "In Telegram: Settings → Notifications and sounds → turn on \"Use Windows notifications\". Otherwise Telegram draws its own pop-ups, which Isle can't see.", null);
         if (_filter == null)
             Row("Tip", "Windows still shows its own banner too. To see a message only in the island: Windows Settings → Notifications → the app → turn off \"Show notification banners\" and keep \"Show in notification centre\" on.", null);
-        Group("Cards");
+        Group("Cards in the pill");
         Seg("How long cards stay", "Timers and reminders always wait for you", new[] { ("Shorter", "Short"), ("Normal", "Normal"), ("Longer", "Long") },
             () => S.CardDuration, v => S.CardDuration = v);
         Toggle("Microphone in use", "An orange dot in the pill while an app listens", () => S.MicDot, v => S.MicDot = v);
+        Toggle("The microphone dot follows your voice", "It grows and glows when the microphone hears you",
+            () => S.MicActivity, v => S.MicActivity = v);
         Toggle("Camera in use", "A green dot in the pill while an app films", () => S.CamDot, v => S.CamDot = v);
         Toggle("Keyboard layout change", "A card with the new language", () => S.LayoutChange, v => S.LayoutChange = v);
         Toggle("Caps Lock", "A card when it turns on or off", () => S.CapsLock, v => S.CapsLock = v);
-        Toggle("Rain and snow warning", "About an hour before it starts", () => S.RainWarning, v => S.RainWarning = v);
 
-        Group("Downloads");
+    }
+
+    private void DownloadsSection()
+    {
+        Header("Downloads", "Files from the browser, Steam games and torrents: progress in the pill and a card when they're done.");
+        Group("What to follow");
         Toggle("Downloads", "Progress and a card with the finished file", () => S.Downloads, v => S.Downloads = v);
         Toggle("Steam games", "Install and update progress with percent, and a card when the game is ready", () => S.SteamDownloads, v => S.SteamDownloads = v,
             after: _island.CreateDownloadsWatcher);
         TextRow("Torrents and other apps", "Folders they download into, one per line — e.g. your uTorrent or qBittorrent folder. Isle shows a file while it grows and a card when it's done.",
             () => S.ExtraDownloadFolders, v => S.ExtraDownloadFolders = v, multiline: true, placeholder: @"D:\Torrents", after: _island.CreateDownloadsWatcher);
+        Group("How it looks");
         Seg("Download in the collapsed pill", "Pill: name and speed. Icon: a small ring next to the clock.",
             new[] { ("Pill", "Pill"), ("Icon", "Icon") }, () => S.DownloadStyle, v => S.DownloadStyle = v);
+        Group("Files");
         TextRow("Don't show these files", "Name masks, one per line: *.crdownload, setup-*.exe",
             () => S.IgnoreFiles, v => S.IgnoreFiles = v, multiline: true, after: _island.CreateDownloadsWatcher);
         TextRow("Downloads folder", "Empty — the system Downloads folder",
             () => S.DownloadsFolder, v => S.DownloadsFolder = v, after: _island.CreateDownloadsWatcher);
 
-        Group("Battery");
-        Seg("Battery cards", null, new[] { ("Never", "Never"), ("When low", "Low"), ("Also on plug/unplug", "Always") },
-            () => S.BatteryCards, v => S.BatteryCards = v, below: true);
-        Seg("Low battery is", null, new[] { ("10 %", "10"), ("15 %", "15"), ("20 %", "20"), ("30 %", "30") },
-            () => S.LowBattery.ToString(), v => S.LowBattery = int.Parse(v));
     }
 
     private void Weather()
@@ -1093,6 +1130,8 @@ public partial class SettingsWindow : Window
             _filter = saved;
         }
         Seg("Units", null, new[] { ("°C · m/s", "C"), ("°F · mph", "F") }, () => S.UseFahrenheit ? "F" : "C", v => S.UseFahrenheit = v == "F");
+        Group("Warnings");
+        Toggle("Rain and snow warning", "About an hour before it starts", () => S.RainWarning, v => S.RainWarning = v);
     }
 
     private void ClipboardSection()
@@ -1128,6 +1167,27 @@ public partial class SettingsWindow : Window
         Seg("Sound", "What the PC plays (music, videos, calls) and/or your microphone",
             new[] { ("None", "none"), ("PC sound", "pc"), ("Microphone", "mic"), ("PC + microphone", "pcmic") },
             () => S.RecordAudio, v => S.RecordAudio = v, below: true);
+        // one or more microphones, recorded together; none ticked = Windows' default one
+        var micList = new StackPanel();
+        foreach (var mic in _island.Audio.Microphones())
+        {
+            var id = mic.Id;
+            var row = new DockPanel { Margin = new Thickness(0, 3, 0, 3) };
+            var cb = new CheckBox { Style = (Style)FindResource("Switch"), IsChecked = S.RecordMic.Split('|').Contains(id), VerticalAlignment = VerticalAlignment.Center };
+            cb.Click += (_, _) =>
+            {
+                var set = S.RecordMic.Split('|', StringSplitOptions.RemoveEmptyEntries).ToList();
+                set.Remove(id);
+                if (cb.IsChecked == true) set.Add(id);
+                S.RecordMic = string.Join("|", set);
+                Changed();
+            };
+            DockPanel.SetDock(cb, Dock.Right);
+            row.Children.Add(cb);
+            row.Children.Add(new TextBlock { Text = mic.Name, FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
+            micList.Children.Add(row);
+        }
+        Row("Microphones for recordings", "Tick one or more — they're recorded together. None ticked: Windows' default microphone. Also on the recording bar.", null, micList);
         Toggle("Show the mouse pointer", null, () => S.RecordCursor, v => S.RecordCursor = v);
         Toggle("Use the Windows Snipping Tool recorder instead", "Opens Windows' own recorder in its window", () => S.RecordWithSnippingTool, v => S.RecordWithSnippingTool = v);
     }
@@ -1599,7 +1659,7 @@ public partial class SettingsWindow : Window
 
     private void DevicesSection()
     {
-        Header("Devices & focus");
+        Header("Devices & batteries", "Controllers, headphones, mice and keyboards: their charge on the Control tab and in the pill.");
         Group("Batteries");
         Toggle("Device batteries", "PlayStation and Xbox controllers, Bluetooth headphones and mice — on the Control tab, with a card when one runs low",
             () => S.DeviceBatteries, v => S.DeviceBatteries = v);
@@ -1609,12 +1669,34 @@ public partial class SettingsWindow : Window
         Seg("How it looks", "Device icon and %, a battery that empties, both, or just the icon coloured by its charge",
             new[] { ("Icon %", "icon"), ("Battery %", "battery"), ("Icon + battery", "both"), ("Icon", "only") },
             () => S.BatteryPillStyle, v => S.BatteryPillStyle = v);
+        Row("A mouse or keyboard isn't shown?", "Isle reads Logitech, PlayStation, Xbox, Bluetooth and mice that report their battery the standard way. For others, make a device report and send it to the developer.",
+            SmallButton("Device report", () =>
+            {
+                try
+                {
+                    var path = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Isle device report.txt");
+                    File.WriteAllText(path, Isle.Services.GenericHidBattery.Report());
+                    System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{path}\"");
+                }
+                catch { }
+            }));
 
-        Group("Focus");
+        Group("Cards");
+        Seg("Battery cards", "For this computer's battery; devices get a card when they run low", new[] { ("Never", "Never"), ("When low", "Low"), ("Also on plug/unplug", "Always") },
+            () => S.BatteryCards, v => S.BatteryCards = v, below: true);
+        Seg("Low battery is", null, new[] { ("10 %", "10"), ("15 %", "15"), ("20 %", "20"), ("30 %", "30") },
+            () => S.LowBattery.ToString(), v => S.LowBattery = int.Parse(v));
+    }
+
+    private void FocusSection()
+    {
+        Header("Focus", "Work in blocks with breaks between them; the island stays quiet meanwhile.");
+        Group("Timing");
         Seg("Focus length", null, new[] { ("15 min", "15"), ("25 min", "25"), ("45 min", "45"), ("60 min", "60") },
             () => S.FocusMinutes.ToString(), v => S.FocusMinutes = int.Parse(v));
         Seg("Break length", null, new[] { ("5 min", "5"), ("10 min", "10"), ("15 min", "15") },
             () => S.BreakMinutes.ToString(), v => S.BreakMinutes = int.Parse(v));
+        Group("While focusing");
         Toggle("Quiet while focusing", "Only reminders, timers, meetings and warnings show up", () => S.FocusSilence, v => S.FocusSilence = v);
         Row("Start", "Also from the Control tab or the command bar (“focus”)", SmallButton("Start focus", () => _island.StartFocus()));
     }

@@ -20,6 +20,8 @@ public class Settings
     public string MusicPill { get; set; } = "TitleTime";   // TitleTime (song · clock) | Normal (clock · weather) | Title
     public List<string> HiddenPlayers { get; set; } = new();
     public bool ShowClock { get; set; } = true;
+    public string PillDate { get; set; } = "off";
+    public string ChristmasLights { get; set; } = "auto";    // lights under the island: auto (1 Dec – 6 Jan), on, off           // next to the clock: off, day (Sat), date (5 Dec), both (Sat 5 Dec)
     public bool ShowSeconds { get; set; } = false;
     public string TimeFormat { get; set; } = "Auto";       // Auto | 24 | 12
     public bool ShowBattery { get; set; } = true;
@@ -43,7 +45,18 @@ public class Settings
         ["ColorPicker"] = "Ctrl+Alt+C",
         ["DrawOnScreen"] = "Ctrl+Alt+D",
         ["RecordScreen"] = "Ctrl+Alt+R",
+        ["Dictate"] = "Ctrl+Alt+H",
+        ["VoiceCommand"] = "Ctrl+Alt+K",
+        ["WhatSong"] = "Ctrl+Alt+N",
     };
+
+    // ---- Voice ----
+    public string VoiceModel { get; set; } = "base";        // base (fast) / small (more accurate)
+    public string VoiceLanguage { get; set; } = "auto";     // auto, en, uk, ru, fr…
+    public string VoiceMic { get; set; } = "";              // "" = Windows' default microphone
+    public string AudDToken { get; set; } = "";             // song recognition (dashboard.audd.io)
+    public string SongSource { get; set; } = "pc";          // pc (what the PC plays) / mic (the room)
+    public bool MicActivity { get; set; } = true;           // the mic dot follows your voice in calls
 
     // ---- Weather ----
     public string City { get; set; } = "Geneva";
@@ -54,6 +67,7 @@ public class Settings
     // ---- Sound ----
     public string VolumeDevice { get; set; } = "";         // "" = as in Windows
     public string MicDevice { get; set; } = "";            // "" = all microphones
+    public string RecordMic { get; set; } = "";            // microphones for screen recordings, ids joined by "|"; "" = Windows' default
     public bool VolumeControlsPlayer { get; set; } = false;
 
     // ---- Live events ----

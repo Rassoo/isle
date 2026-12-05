@@ -165,13 +165,36 @@ public sealed class CalendarService
         ("janv",1),("fév",2),("fev",2),("avr",4),("mai",5),("juin",6),("juil",7),("aoû",8),("aou",8),("déc",12),
     };
 
+    // every way the four languages write a month: full, genitive ("грудня", "декабря") and short ("Dec", "déc.")
+    private static readonly Dictionary<string, int> MonthWords = BuildMonthWords();
+
+    private static Dictionary<string, int> BuildMonthWords()
+    {
+        var d = new Dictionary<string, int>();
+        foreach (var name in new[] { "en-US", "ru-RU", "uk-UA", "fr-FR" })
+        {
+            try
+            {
+                var f = System.Globalization.CultureInfo.GetCultureInfo(name).DateTimeFormat;
+                for (int m = 0; m < 12; m++)
+                    foreach (var n in new[] { f.MonthNames[m], f.MonthGenitiveNames[m], f.AbbreviatedMonthNames[m], f.AbbreviatedMonthGenitiveNames[m] })
+                    {
+                        var k = (n ?? "").Trim().TrimEnd('.').ToLowerInvariant();
+                        if (k.Length >= 3) d.TryAdd(k, m + 1);
+                    }
+            }
+            catch { }
+        }
+        foreach (var (p, m) in Months) d.TryAdd(p, m);          // 3-letter forms
+        d.TryAdd("sept", 9);
+        return d;
+    }
+
+    /// <summary>The month a word names — only real month words ("Marathon" is not March).</summary>
     private static int MonthOf(string w)
     {
         w = w.ToLowerInvariant().Trim(',', '.', ';');
-        if (w.Length < 3 || w.Any(char.IsDigit)) return 0;
-        foreach (var (p, m) in Months.OrderByDescending(x => x.P.Length))
-            if (w.StartsWith(p)) return m;
-        return 0;
+        return w.Length >= 3 && MonthWords.TryGetValue(w, out var m) ? m : 0;
     }
 
     /// <summary>

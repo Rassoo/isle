@@ -85,6 +85,8 @@ public class SwitcherWindow : Window
         _pill.SizeChanged += (_, _) => Shape();
         _pill.MouseEnter += (_, _) => { _collapse.Stop(); Expand(); };
         _pill.MouseLeave += (_, _) => _collapse.Start();
+        // right-click: choose the screen it sits on (handy with three or more monitors)
+        _pill.MouseRightButtonUp += (_, e) => { e.Handled = true; PlaceMenu(); };
         _collapse.Tick += (_, _) => { _collapse.Stop(); if (!_pill.IsMouseOver) Collapse(); };
         _poll.Tick += async (_, _) => await Refresh(readOnly: true);
 
@@ -126,6 +128,32 @@ public class SwitcherWindow : Window
     // ---------------- placement ----------------
 
     /// <summary>Top centre of the chosen monitor (the DELL by default: the one without the main island).</summary>
+    private void PlaceMenu()
+    {
+        var menu = new ContextMenu { PlacementTarget = _pill, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        menu.Items.Add(new MenuItem { Header = Loc.T("Show the switcher on"), IsEnabled = false });
+        var mons = Native.Monitors();
+        var names = DisplayLayout.FriendlyNames();
+        void Item(string label, string value)
+        {
+            var mi = new MenuItem { Header = label, IsCheckable = true, IsChecked = (_s.SwitcherMonitor ?? "") == value };
+            mi.Click += (_, _) => { _s.SwitcherMonitor = value; _island.SaveSettings(); Collapse(); Place(); };
+            menu.Items.Add(mi);
+        }
+        Item(Loc.T("The other monitor"), "");
+        for (int i = 0; i < mons.Count; i++)
+        {
+            names.TryGetValue(@"\\.\" + mons[i].Name, out var fn);
+            var name = string.IsNullOrWhiteSpace(fn) ? $"{Loc.T("Monitor")} {i + 1}" : fn;
+            Item($"{name} · {mons[i].Right - mons[i].Left}×{mons[i].Bottom - mons[i].Top}" + (mons[i].Primary ? " " + Loc.T("(main)") : ""), mons[i].Name);
+        }
+        menu.Items.Add(new Separator());
+        var off = new MenuItem { Header = Loc.T("Hide the switcher") };
+        off.Click += (_, _) => { _s.MonitorSwitcher = false; _island.SaveSettings(); _island.ApplySettings(); };
+        menu.Items.Add(off);
+        menu.IsOpen = true;
+    }
+
     public void Place()
     {
         if (_hwnd == IntPtr.Zero) return;

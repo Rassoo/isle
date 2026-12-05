@@ -81,6 +81,7 @@ public partial class IslandWindow
         if (secs % 2 == 0 && _settings.AutoArrange && _settings.WindowRules.Count > 0)
             RunArrange(onlyNew: true);
         FocusTick();
+        if (secs % 60 == 0) _voice?.Trim();          // the speech model leaves memory when unused for a while
         if (TabCalendar.IsChecked == true && _expanded && secs % 30 == 0) RenderCalendar();
         else if (secs % 30 == 0) RenderTodayStrip();
     }
@@ -661,6 +662,8 @@ public partial class IslandWindow
             {
                 var delta = TimeSpan.FromMinutes(Math.Round((Canvas.GetTop(block) - top0) / Step) * 15) + TimeSpan.FromDays(dayShift);
                 le.Start += delta; le.End += delta;     // a repeating plan moves as a whole
+                if (delta.Days != 0 && le.Skip.Count > 0)  // …and its skipped days move with it
+                    le.Skip = le.Skip.Select(d => d.AddDays(Math.Round(delta.TotalDays))).ToList();
             }
             _calendar.SaveLocal();
             _calDay = days > 1 ? _calDay : le.Start.Date;

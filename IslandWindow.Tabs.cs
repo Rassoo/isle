@@ -248,11 +248,24 @@ public partial class IslandWindow
         finally { _draggingOut = false; }
     }
 
-    private void PhoneConnect_Click(object sender, RoutedEventArgs e)
+    private bool _phoneBusy;
+
+    // starting the little web server, finding the home network and the isle.local name can take a moment:
+    // all of it happens in the background now, the button just says "Starting…" (before, the island froze)
+    private async void PhoneConnect_Click(object sender, RoutedEventArgs e)
+    {
+        if (_phoneBusy) return;
+        _phoneBusy = true;
+        try { await PhoneConnectAsync(); }
+        finally { _phoneBusy = false; }
+    }
+
+    private async Task PhoneConnectAsync()
     {
         if (_phone?.Running == true)
         {
-            _phone.Stop();
+            var ph = _phone;
+            await Task.Run(ph.Stop);
             PhoneQrBox.Visibility = Visibility.Collapsed;
             PhoneHint.Visibility = Visibility.Visible;
             PhoneBtnText.Text = L("Connect");
@@ -269,24 +282,31 @@ public partial class IslandWindow
                 using var ms0 = new MemoryStream(); res?.Stream.CopyTo(ms0); PhoneServer.Icon = ms0.ToArray();
             }
             catch { }
-            _phone = new PhoneServer(_settings.PhoneKey) { Shelf = () => _shelf.Select(s => s.FullPath).ToList() };
+            // the phone asks from a background thread: the Shelf list is read on the UI thread, where it changes
+            _phone = new PhoneServer(_settings.PhoneKey) { Shelf = () => Dispatcher.Invoke(() => _shelf.Select(s => s.FullPath).ToList()) };
             _phone.FileReceived += path => Dispatcher.InvokeAsync(() =>
             {
-                _shelf.Add(new ShelfItem { FullPath = path, FromPhone = true, Added = DateTime.Now });
+                _phoneFiles.Insert(0, new ShelfItem { FullPath = path, FromPhone = true, Added = DateTime.Now });
+                _phoneShowCode = false;
                 SaveShelf();
+                UpdatePhoneArea();
                 Flash("📱", L("From phone") + " · " + System.IO.Path.GetFileName(path), 4);
             });
             _phone.TextReceived += text => Dispatcher.InvokeAsync(() => SetClipboard(text, "Text from phone · copied"));
             _phone.Seen += () => Dispatcher.InvokeAsync(UpdatePhoneStatus);
         }
 
-        if (!_phone.Start())
+        PhoneBtnText.Text = L("Starting…");
+        var srv = _phone;
+        bool started = await Task.Run(srv.Start);
+        if (!started)
         {
+            PhoneBtnText.Text = L("Connect");
             Flash("📵", L("No home network found"), 3);
             return;
         }
         _phoneNumeric = false;
-        ShowPhoneQr();
+        await ShowPhoneQrAsync();
         PhoneHint.Visibility = Visibility.Collapsed;
         PhoneQrBox.Visibility = Visibility.Visible;
         PhoneBtnText.Text = L("Disconnect");
@@ -296,15 +316,21 @@ public partial class IslandWindow
     private bool _phoneNumeric;
 
     /// <summary>The QR code: isle.local when the name works here, or the PC's number for phones that can't find the name.</summary>
-    private void ShowPhoneQr()
+    private void ShowPhoneQr() => _ = ShowPhoneQrAsync();
+
+    private async Task ShowPhoneQrAsync()
     {
         if (_phone?.Running != true) return;
         var url = _phoneNumeric || !_phone.HasName ? _phone.NumericUrl : _phone.Url;
         try
         {
-            using var gen = new QRCodeGenerator();
-            using var data = gen.CreateQrCode(url, QRCodeGenerator.ECCLevel.M);
-            var png = new PngByteQRCode(data).GetGraphic(6, new byte[] { 0, 0, 0, 255 }, new byte[] { 255, 255, 255, 255 }, false);
+            // the code itself is made in the background
+            var png = await Task.Run(() =>
+            {
+                using var gen = new QRCodeGenerator();
+                using var data = gen.CreateQrCode(url, QRCodeGenerator.ECCLevel.M);
+                return new PngByteQRCode(data).GetGraphic(6, new byte[] { 0, 0, 0, 255 }, new byte[] { 255, 255, 255, 255 }, false);
+            });
             var bi = new BitmapImage();
             using (var ms = new MemoryStream(png))
             {
@@ -325,8 +351,84 @@ public partial class IslandWindow
         ShowPhoneQr();
     }
 
+    // ---------- files from the phone: their own list in the phone card ----------
+
+    private ObservableCollection<ShelfItem> _phoneFiles;
+    private bool _phoneShowCode;
+
+    /// <summary>The phone card shows the received files, or the code to connect (or the hint when not connected).</summary>
+    private void UpdatePhoneArea()
+    {
+        if (PhoneList.ItemsSource == null) PhoneList.ItemsSource = _phoneFiles;
+        bool files = _phoneFiles.Count > 0 && !_phoneShowCode;
+        bool on = _phone?.Running == true;
+        PhoneFilesBox.Visibility = files ? Visibility.Visible : Visibility.Collapsed;
+        PhoneQrBox.Visibility = !files && on ? Visibility.Visible : Visibility.Collapsed;
+        PhoneHint.Visibility = !files && !on ? Visibility.Visible : Visibility.Collapsed;
+        PhoneCodeBtn.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        PhoneFilesTitle.Text = $"{L("From phone")} · {_phoneFiles.Count}";
+        PhoneBackToFiles.Text = $"← {L("From phone")} ({_phoneFiles.Count})";
+        PhoneBackToFiles.Visibility = _phoneFiles.Count > 0 && !files ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void PhoneShowCode_Click(object sender, RoutedEventArgs e) { _phoneShowCode = true; UpdatePhoneArea(); }
+    private void PhoneShowFiles_Click(object sender, MouseButtonEventArgs e) { _phoneShowCode = false; UpdatePhoneArea(); }
+
+    private void PhoneFilesFolder_Click(object sender, RoutedEventArgs e)
+    {
+        var dir = _phone?.SaveFolder ?? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "Isle from phone");
+        try { Directory.CreateDirectory(dir); System.Diagnostics.Process.Start("explorer.exe", $"\"{dir}\""); } catch { }
+    }
+
+    private void PhoneFilesClear_Click(object sender, RoutedEventArgs e)
+    {
+        _phoneFiles.Clear();
+        SaveShelf();
+        UpdatePhoneArea();
+    }
+
+    private Point? _phoneDown;
+    private ShelfItem _phoneItem;
+
+    private void PhoneList_Down(object sender, MouseButtonEventArgs e)
+    {
+        _phoneItem = (e.OriginalSource as FrameworkElement)?.DataContext as ShelfItem;
+        _phoneDown = _phoneItem != null ? e.GetPosition(PhoneList) : null;
+    }
+
+    private void PhoneList_Move(object sender, MouseEventArgs e)
+    {
+        if (_phoneDown == null || _phoneItem == null || e.LeftButton != MouseButtonState.Pressed) return;
+        if ((e.GetPosition(PhoneList) - _phoneDown.Value).Length < 5) return;
+        _phoneDown = null;
+        try { DragDrop.DoDragDrop(PhoneList, new DataObject(DataFormats.FileDrop, new[] { _phoneItem.FullPath }), DragDropEffects.Copy); } catch { }
+    }
+
+    private void PhoneList_Up(object sender, MouseButtonEventArgs e)
+    {
+        if (_phoneDown != null && _phoneItem != null) LauncherService.Open(_phoneItem.FullPath);       // a click opens it
+        _phoneDown = null;
+    }
+
+    private void PhoneList_Right(object sender, MouseButtonEventArgs e)
+    {
+        if ((e.OriginalSource as FrameworkElement)?.DataContext is not ShelfItem it) return;
+        e.Handled = true;
+        var menu = new ContextMenu();
+        var open = new MenuItem { Header = L("Open") }; open.Click += (_, _) => LauncherService.Open(it.FullPath);
+        var shelf = new MenuItem { Header = L("Move to the Shelf") };
+        shelf.Click += (_, _) => { _phoneFiles.Remove(it); it.FromPhone = false; _shelf.Insert(0, it); SaveShelf(); UpdatePhoneArea(); };
+        var copy = new MenuItem { Header = L("Copy") };
+        copy.Click += (_, _) => { try { var sc = new System.Collections.Specialized.StringCollection { it.FullPath }; Clipboard.SetFileDropList(sc); } catch { } };
+        var remove = new MenuItem { Header = L("Remove from the list") };
+        remove.Click += (_, _) => { _phoneFiles.Remove(it); SaveShelf(); UpdatePhoneArea(); };
+        menu.Items.Add(open); menu.Items.Add(copy); menu.Items.Add(shelf); menu.Items.Add(remove);
+        menu.IsOpen = true;
+    }
+
     private void UpdatePhoneStatus()
     {
+        UpdatePhoneArea();
         if (_phone?.Running != true)
         {
             PhoneStatus.Text = L("not linked"); PhoneDots.Text = "– –"; PhoneDots.Foreground = FgBrush;
@@ -652,6 +754,8 @@ public partial class IslandWindow
     {
         if (BigTimerText == null) return;
         if (_bigTimer != null && !_timers.Contains(_bigTimer)) _bigTimer = null;
+        // a timer started some other way (voice, command bar) shows here too, so it can be paused and stopped
+        _bigTimer ??= _timers.OrderBy(t => t.End).FirstOrDefault();
         if (_bigTimer != null)
         {
             BigTimerText.Text = _bigTimer.LeftText;
@@ -868,7 +972,22 @@ public partial class IslandWindow
     //  Control tab
     // =====================================================================
 
+    private bool _ctrlBusy, _ctrlAgain;
+
+    /// <summary>One refresh at a time; asked again while running = one more afterwards. Never crashes the island.</summary>
     private async void RefreshControl()
+    {
+        if (_ctrlBusy) { _ctrlAgain = true; return; }
+        _ctrlBusy = true;
+        try
+        {
+            do { _ctrlAgain = false; await RefreshControlCore(); } while (_ctrlAgain);
+        }
+        catch (Exception ex) { DebugLog("control refresh: " + ex.Message); }
+        finally { _ctrlBusy = false; }
+    }
+
+    private async Task RefreshControlCore()
     {
         var (kind, up) = _sys.Network();
         NetTitle.Text = kind;
@@ -1014,7 +1133,9 @@ public partial class IslandWindow
                     break;
                 }
                 CaptureOverlay.SelectRegion(L("Drag to record an area · or pick below · Esc to cancel"), r => _ = StartRecording(r),
-                    _settings.RecordAudio, v => { _settings.RecordAudio = v; SaveSettings(); });
+                    _settings.RecordAudio, v => { _settings.RecordAudio = v; SaveSettings(); },
+                    _audio.Microphones().Select(d => (d.Name, d.Id)).ToList(), _settings.RecordMic,
+                    id => { _settings.RecordMic = id; SaveSettings(); });
                 break;
             case "command":
                 _cmd?.Toggle();

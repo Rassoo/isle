@@ -22,9 +22,11 @@ namespace Isle;
 
 public record HourVm(string TimeText, string Icon, string TempText);
 
-public class ShelfItem
+public class ShelfItem : System.ComponentModel.INotifyPropertyChanged
 {
+    public event System.ComponentModel.PropertyChangedEventHandler PropertyChanged;
     private ImageSource _icon, _big;
+    private bool _thumbLoading;
     public string FullPath { get; set; }
     public DateTime Added { get; set; } = DateTime.Now;
     public bool FromPhone { get; set; }
@@ -33,7 +35,25 @@ public class ShelfItem
     /// <summary>Photos and videos show as a rounded picture; other files as their icon.</summary>
     public bool IsPicture => System.IO.Path.GetExtension(FullPath).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".heic" or ".webp" or ".gif" or ".bmp" or ".mp4" or ".mov";
     private ImageSource _thumb;
-    public ImageSource Thumb => _thumb ??= Isle.Core.ShellThumbnail.Get(FullPath, 192) ?? BigIcon;
+    /// <summary>
+    /// The file's picture. Made in the background (a 12-megapixel phone photo takes a while): until it's ready the
+    /// tile stays plain instead of the whole island waiting for it.
+    /// </summary>
+    public ImageSource Thumb
+    {
+        get
+        {
+            if (_thumb != null || _thumbLoading) return _thumb;
+            _thumbLoading = true;
+            var path = FullPath;
+            Isle.Core.ShellThumbnail.GetAsync(path, 192, src =>
+            {
+                _thumb = src ?? (ImageSource)BigIcon;
+                PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(Thumb)));
+            });
+            return null;
+        }
+    }
     public Visibility PictureVis => IsPicture ? Visibility.Visible : Visibility.Collapsed;
     public Visibility IconVis => IsPicture ? Visibility.Collapsed : Visibility.Visible;
     public string SourceGlyph => FromPhone ? "\uE8EA" : "\uE7F4";
@@ -51,7 +71,8 @@ public partial class IslandWindow : Window
     private double ExpandedW => Math.Clamp(_settings?.PanelWidth ?? 688, 600, 840);
     private static readonly string[] HotkeyActions =
         { "ToggleIsland", "CommandBar", "Clipboard", "PastePlain", "MicMute", "ClickThrough", "NextPillStyle",
-          "ScreenshotArea", "ScreenshotFull", "ScreenText", "QrCode", "ColorPicker", "DrawOnScreen", "RecordScreen" };
+          "ScreenshotArea", "ScreenshotFull", "ScreenText", "QrCode", "ColorPicker", "DrawOnScreen", "RecordScreen",
+          "Dictate", "VoiceCommand", "WhatSong" };
 
     // data
     private readonly Settings _settings;
@@ -257,7 +278,10 @@ public partial class IslandWindow : Window
         }
         _notes = Store.Load<List<Note>>("notes.json");
         _clips = new ObservableCollection<ClipItem>(Store.Load<List<ClipItem>>("clipboard.json"));
-        _shelf = new ObservableCollection<ShelfItem>(LoadShelf());
+        // what came from the phone has its own list now; older versions kept it on the Shelf
+        var shelfAll = LoadShelf().ToList();
+        _shelf = new ObservableCollection<ShelfItem>(shelfAll.Where(x => !x.FromPhone));
+        _phoneFiles = new ObservableCollection<ShelfItem>(shelfAll.Where(x => x.FromPhone).OrderByDescending(x => x.Added));
 
         ClipList.ItemsSource = _clips;
         _clipView = CollectionViewSource.GetDefaultView(_clips);
@@ -272,10 +296,11 @@ public partial class IslandWindow : Window
         };
 
         ShelfList.ItemsSource = _shelf;
+        UpdatePhoneArea();
         LauncherList.ItemsSource = _launcherItems;
         foreach (var l in _settings.LauncherItems.Where(p => File.Exists(p) || Directory.Exists(p)))
             _launcherItems.Add(new ShelfItem { FullPath = l });
-        Pill.SizeChanged += (_, _) => { UpdateNotchGeometry(); if (_awayMonitors.Count > 0) _switcher?.Place(); };
+        Pill.SizeChanged += (_, _) => { UpdateNotchGeometry(); if (_awayMonitors.Count > 0) _switcher?.Place(); GarlandSizeChanged(); };
         MusicCard.SizeChanged += (_, _) =>
             MusicCard.Clip = new RectangleGeometry(new Rect(MusicCard.RenderSize), 20, 20);
         InitTabs();
@@ -323,6 +348,9 @@ public partial class IslandWindow : Window
                 if (_expanded) Collapse(); else { Pill.Visibility = Visibility.Visible; Expand(); }
                 break;
             case "CommandBar": _cmd?.Toggle(); break;
+            case "Dictate": VoiceHotkey("dictate"); break;
+            case "VoiceCommand": VoiceHotkey("command"); break;
+            case "WhatSong": StartSongRecognition(); break;
             case "Clipboard": Expand("Clipboard"); break;
             case "PastePlain": PastePlainText(); break;
             case "MicMute":
@@ -406,6 +434,9 @@ public partial class IslandWindow : Window
             ("Isle settings", "⚙", OpenSettings),
             ("Focus: start / stop", "🍅", () => { if (_focusPhase is "focus" or "break") StopFocus(); else StartFocus(); }),
             ("Calendar", "📅", () => Expand("Calendar")),
+            ("Dictation: speak, it's typed", "🎤", () => Dispatcher.InvokeAsync(async () => { await Task.Delay(300); VoiceHotkey("dictate"); })),
+            ("Voice command", "🗣", () => Dispatcher.InvokeAsync(async () => { await Task.Delay(300); VoiceHotkey("command"); })),
+            ("What's this song?", "🎵", StartSongRecognition),
             ("Check for updates", "⬆", () => _ = CheckUpdatesAsync(true)),
         };
         var res = new List<CmdResult>();
@@ -919,6 +950,7 @@ public partial class IslandWindow : Window
         {
             _hiddenForFullscreen = hide;
             UpdateLiquid();
+            ApplyLights();
             if (!hide) Native.KeepOnTop(_hwnd);
             DebugLog(hide ? "hidden: full-screen window " + Native.LastFullscreenWhy : "shown again");
         }
@@ -989,6 +1021,8 @@ public partial class IslandWindow : Window
             "notify" => ("\uE8BD", Color.FromRgb(0x0A, 0x84, 0xFF)),
             "call" => ("\uE717", Color.FromRgb(0x30, 0xD1, 0x58)),
             "rec" => ("\uE7C8", Color.FromRgb(0xFF, 0x45, 0x3A)),
+            "voice" => ("\uE720", Color.FromRgb(0xBF, 0x5A, 0xF2)),
+            "song" => ("\uE8D6", Color.FromRgb(0xFF, 0x37, 0x5F)),
             _ => ("i", Color.FromRgb(0x0A, 0x84, 0xFF))
         };
         bool letter = glyph.Length == 1 && glyph[0] < 0x100;
@@ -1208,6 +1242,7 @@ public partial class IslandWindow : Window
     {
         _micOn = _settings.MicDot && mic.Count > 0;
         _camOn = _settings.CamDot && cam.Count > 0;
+        UpdateMicMeter();
         _micApps = string.Join(", ", mic.Distinct());
         _camApps = string.Join(", ", cam.Distinct());
         var who = $"mic: {string.Join(", ", mic)} | camera: {string.Join(", ", cam)}";
@@ -1416,6 +1451,7 @@ public partial class IslandWindow : Window
                 music = true;
                 text = _media.Title;
                 right = _settings.PillSongTime && _media.Duration > TimeSpan.Zero ? _media.Position.ToString(@"h\:mm\:ss") : ClockText();
+                if (DateText() is { Length: > 0 } dt) right = dt + " · " + right;          // the date stays while music plays
                 if (_settings.MusicPill == "Lyrics" && CurrentLyric() is { Length: > 0 } line) { text = line; lyricInPill = true; }
                 if (_settings.TempInPill && _weather.Temp != null)
                     weather = WeatherService.FormatTemp(_weather.Temp.Value, _settings.UseFahrenheit);
@@ -1425,9 +1461,11 @@ public partial class IslandWindow : Window
             else
             {
                 text = ClockText();
+                var dt = DateText();
+                if (dt.Length > 0) text = dt + " · " + text;
                 if (_settings.TempInPill && _weather.Temp != null)
                 { right = WeatherService.FormatTemp(_weather.Temp.Value, _settings.UseFahrenheit); wxRight = true; }
-                w = 270 + (_settings.ShowSeconds ? 20 : 0);
+                w = 270 + (_settings.ShowSeconds ? 20 : 0) + (dt.Length > 0 ? MeasureText(dt + " · ") : 0);
             }
             showEq = true;
         }
@@ -1435,6 +1473,8 @@ public partial class IslandWindow : Window
         {
             wxLeft = _settings.TempInPill && _weather.Temp != null;
             text = _settings.ShowClock ? ClockText() : "";
+            var dateText = DateText();
+            if (dateText.Length > 0) text = text.Length > 0 ? dateText + " · " + text : dateText;
             var b = _settings.ShowBattery ? Battery.Read() : null;
             if (b != null)
             {
@@ -1452,7 +1492,7 @@ public partial class IslandWindow : Window
                 showRing = true; ring = 0.3; icon = "";
                 ringBrush = new SolidColorBrush(Color.FromRgb(0x0A, 0x84, 0xFF));
             }
-            w = (showBattery ? 250 : 210) + (_settings.ShowSeconds ? 20 : 0);
+            w = (showBattery ? 250 : 210) + (_settings.ShowSeconds ? 20 : 0) + (dateText.Length > 0 ? MeasureText(dateText + " · ") : 0);
             shelfBadge = _settings.ShelfModule && _shelf.Count > 0;
             if (shelfBadge) w += 44;
             if (CalendarHint() is { } hint && !iconDownload)
@@ -1479,11 +1519,11 @@ public partial class IslandWindow : Window
         if (showRing)
         {
             RingArc.Stroke = ringBrush;
-            RingArc.Data = ArcGeometry(9.5, 9.5, 8.5, ring);
+            RingArc.Data = ArcGeometry(9, 9, 8, ring);   // centred in the 18 px box, on the track
             if (dl != null && timer == null && dl.Value.Total == 0)
             {
                 // spin the arc for downloads
-                var rt = RingArc.RenderTransform as RotateTransform ?? new RotateTransform(0, 9.5, 9.5);
+                var rt = RingArc.RenderTransform as RotateTransform ?? new RotateTransform(0, 9, 9);
                 rt.Angle = (rt.Angle + 45) % 360;
                 RingArc.RenderTransform = rt;
             }
@@ -2235,7 +2275,7 @@ public partial class IslandWindow : Window
 
     private void SaveShelf()
     {
-        Store.Save("shelf.json", _shelf.Select(s => new ShelfEntry { Path = s.FullPath, Added = s.Added, FromPhone = s.FromPhone }).ToList());
+        Store.Save("shelf.json", _shelf.Concat(_phoneFiles ?? new()).Select(s => new ShelfEntry { Path = s.FullPath, Added = s.Added, FromPhone = s.FromPhone }).ToList());
         UpdateEmptyStates();
     }
 
@@ -2297,6 +2337,7 @@ public partial class IslandWindow : Window
     /// <summary>Applies every setting to the running island.</summary>
     public void ApplySettings()
     {
+        Dispatcher.InvokeAsync(ApplyLights, System.Windows.Threading.DispatcherPriority.Background);
         // size
         double sc = Math.Clamp(_settings.Scale, 0.7, 1.6);
         Pill.LayoutTransform = Math.Abs(sc - 1) < 0.001 ? Transform.Identity : new ScaleTransform(sc, sc);
@@ -2420,6 +2461,23 @@ public partial class IslandWindow : Window
     {
         var fmt = Use12h ? (_settings.ShowSeconds ? "h:mm:ss tt" : "h:mm tt") : (_settings.ShowSeconds ? "HH:mm:ss" : "HH:mm");
         return DateTime.Now.ToString(fmt, CultureInfo.CurrentCulture);
+    }
+
+    /// <summary>The day and/or date shown before the clock in the quiet pill, as chosen in Settings.</summary>
+    private string DateText()
+    {
+        var now = DateTime.Now;
+        var c = Loc.Culture;
+        string day = c.TextInfo.ToTitleCase(now.ToString("ddd", c).TrimEnd('.'));
+        string date = now.ToString("d MMM", c).TrimEnd('.');
+        return _settings.PillDate switch
+        {
+            "day" => day,
+            "date" => date,
+            "both" => day + " " + date,
+            "full" => c.TextInfo.ToTitleCase(now.ToString("dddd", c)) + " " + date,
+            _ => ""
+        };
     }
 
     private string HeaderTime() =>

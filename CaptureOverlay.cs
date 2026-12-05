@@ -69,13 +69,14 @@ public class CaptureOverlay : Window
         UseLayoutRounding = true;
 
         var root = new Grid();
-        var baseImg = new Image { Source = shot, Stretch = Stretch.Fill, IsHitTestVisible = false };
+        // the dimmed screen is made once, as a picture: before, a see-through black layer was blended over the whole
+        // screenshot again on every move — slow with big or several screens (laggy selection, freezes)
+        var baseImg = new Image { Source = picker || px == null ? shot : Dimmed(shot, px), Stretch = Stretch.Fill, IsHitTestVisible = false };
         RenderOptions.SetBitmapScalingMode(baseImg, BitmapScalingMode.LowQuality);
         root.Children.Add(baseImg);
         if (!picker)
         {
-            // dimmed screen (static) + the bright selection on top of it
-            root.Children.Add(new Rectangle { Fill = new SolidColorBrush(Color.FromArgb(0x80, 0, 0, 0)), IsHitTestVisible = false });
+            // the bright selection on top of the dimmed screen
             _bright.Source = shot;
             _bright.Clip = _brightClip;
             RenderOptions.SetBitmapScalingMode(_bright, BitmapScalingMode.LowQuality);
@@ -156,19 +157,24 @@ public class CaptureOverlay : Window
     /// <summary>
     /// Choosing what to record: drag an area, or press "This screen" / "All screens" on the bar; the bar also picks the sound.
     /// </summary>
-    public static void SelectRegion(string hint, Action<Int32Rect> done, string audio = null, Action<string> audioChanged = null)
+    public static void SelectRegion(string hint, Action<Int32Rect> done, string audio = null, Action<string> audioChanged = null,
+                                    List<(string Name, string Id)> mics = null, string mic = null, Action<string> micChanged = null)
     {
         var shot = ScreenCapture.Capture(ScreenCapture.VirtualScreen, out var px);
         var o = new CaptureOverlay(shot, px, false, hint, null, null, false);
         o._onRegion = done;
         o._audio = audio;
         o._audioChanged = audioChanged;
+        o._mics = mics; o._mic = mic ?? ""; o._micChanged = micChanged;
         o.Loaded += (_, _) => o.RecordBar();
         o.Show();
     }
 
     private string _audio;
     private Action<string> _audioChanged;
+    private List<(string Name, string Id)> _mics;
+    private string _mic;
+    private Action<string> _micChanged;
 
     private void RecordBar()
     {
@@ -203,6 +209,52 @@ public class CaptureOverlay : Window
         }
         Sounds();
         sp.Children.Add(sound);
+        // which microphone: a small chip with a menu, shown while the sound includes the microphone
+        if (_mics is { Count: > 0 })
+        {
+            Border micChip = null;
+            List<string> Chosen() => (_mic ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries).ToList();
+            string MicName()
+            {
+                var ch = Chosen().Select(id => _mics.FirstOrDefault(m => m.Id == id).Name).Where(n => n != null).ToList();
+                return ch.Count == 0 ? Loc.T("Default microphone") : ch.Count == 1 ? ch[0] : string.Format(Loc.T("{0} microphones"), ch.Count);
+            }
+            void Paint()
+            {
+                var nm = MicName();
+                ((TextBlock)((StackPanel)micChip.Child).Children[1]).Text = nm.Length > 26 ? nm[..25] + "…" : nm;
+                micChip.Visibility = _audio is "mic" or "pcmic" ? Visibility.Visible : Visibility.Collapsed;
+            }
+            micChip = Chip("\uE720", "Default microphone", () =>
+            {
+                var menu = new ContextMenu { PlacementTarget = micChip, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+                // several can be ticked: they're all recorded together
+                var def = new MenuItem { Header = Loc.T("Default microphone"), IsCheckable = true, IsChecked = Chosen().Count == 0, StaysOpenOnClick = true };
+                var items = new List<MenuItem>();
+                void Save() { _micChanged?.Invoke(_mic); Paint(); def.IsChecked = Chosen().Count == 0; foreach (var it in items) it.IsChecked = Chosen().Contains((string)it.Tag); }
+                def.Click += (_, _) => { _mic = ""; Save(); };
+                menu.Items.Add(def);
+                foreach (var m in _mics)
+                {
+                    var mi = new MenuItem { Header = m.Name, IsCheckable = true, IsChecked = Chosen().Contains(m.Id), StaysOpenOnClick = true, Tag = m.Id };
+                    mi.Click += (_, _) =>
+                    {
+                        var set = Chosen();
+                        if (!set.Remove((string)mi.Tag)) set.Add((string)mi.Tag);
+                        _mic = string.Join("|", set);
+                        Save();
+                    };
+                    items.Add(mi);
+                    menu.Items.Add(mi);
+                }
+                menu.IsOpen = true;
+            });
+            ((StackPanel)micChip.Child).Children.Add(new TextBlock { Text = "\uE70D", FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 8, Foreground = Brushes.White, Opacity = 0.7, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0) });
+            sp.Children.Add(micChip);
+            var oldChanged = _audioChanged;
+            _audioChanged = v => { oldChanged?.Invoke(v); Paint(); };
+            Paint();
+        }
         var bar = new Border
         {
             Background = new SolidColorBrush(Color.FromArgb(0xF2, 0x1C, 0x1C, 0x1E)), CornerRadius = new CornerRadius(14), Padding = new Thickness(6),
@@ -269,10 +321,41 @@ public class CaptureOverlay : Window
         if (_recBar != null) _recBar.Visibility = Visibility.Collapsed;
     }
 
+    /// <summary>The screenshot at half brightness, computed in parallel straight from the pixels.</summary>
+    private static BitmapSource Dimmed(BitmapSource shot, byte[] px)
+    {
+        var dim = new byte[px.Length];
+        int stride = shot.PixelWidth * 4, rows = shot.PixelHeight;
+        System.Threading.Tasks.Parallel.For(0, (rows + 63) / 64, chunk =>
+        {
+            int from = chunk * 64 * stride, to = Math.Min(rows, (chunk + 1) * 64) * stride;
+            var a = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(px.AsSpan(from, to - from));
+            var b = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(dim.AsSpan(from, to - from));
+            for (int i = 0; i < a.Length; i++) b[i] = (a[i] >> 1) & 0x7F7F7F7Fu;
+        });
+        var bs = BitmapSource.Create(shot.PixelWidth, rows, 96, 96, PixelFormats.Bgr32, null, dim, stride);
+        bs.Freeze();
+        return bs;
+    }
+
+    // mouse moves come much faster than the screen redraws (1000+ a second with a gaming mouse): only the latest
+    // position is used, once per frame
+    private Point _movePt;
+    private bool _moveQueued;
+
     private void OnMove(object sender, MouseEventArgs e)
     {
         var p = e.GetPosition(this);
         if (_annotating) { MarkMove(p); return; }
+        _movePt = p;
+        if (_moveQueued) return;
+        _moveQueued = true;
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, new Action(() => { _moveQueued = false; MoveTo(_movePt); }));
+    }
+
+    private void MoveTo(Point p)
+    {
+        if (!IsLoaded || _annotating || !IsMouseCaptured && _start != null) return;
         if (_picker) { UpdateLens(p); return; }
         if (_start == null) { MoveCross(p); return; }
         var sel = new Rect(_start.Value, p);
@@ -677,11 +760,20 @@ public class CaptureOverlay : Window
         double k = Math.Clamp(14.0 / Math.Max(1, Math.Min(pr.Width, pr.Height)) * 3, 0.03, 0.25);
         src = new TransformedBitmap(src, new ScaleTransform(k, k));
         src.Freeze();
-        var img = new Image { Source = src, Stretch = Stretch.Fill, Width = b.Width + 24, Height = b.Height + 24, Margin = new Thickness(-12),
+        // blurred once into a still picture: a live blur was worked out again every time anything near it redrew
+        int bw = Math.Max(1, (int)Math.Ceiling(b.Width)), bh = Math.Max(1, (int)Math.Ceiling(b.Height));
+        var img = new Image { Source = src, Stretch = Stretch.Fill, Width = bw + 24, Height = bh + 24,
                               Effect = new BlurEffect { Radius = 14, KernelType = KernelType.Gaussian, RenderingBias = RenderingBias.Performance } };
         RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+        var host = new Canvas { Width = bw, Height = bh, ClipToBounds = true };
+        Canvas.SetLeft(img, -12); Canvas.SetTop(img, -12);
+        host.Children.Add(img);
+        host.Measure(new Size(bw, bh)); host.Arrange(new Rect(0, 0, bw, bh)); host.UpdateLayout();
+        var rtb = new RenderTargetBitmap(bw, bh, 96, 96, PixelFormats.Pbgra32);
+        rtb.Render(host);
+        rtb.Freeze();
         b.BorderThickness = new Thickness(0);
-        b.Child = img;
+        b.Child = new Image { Source = rtb, Stretch = Stretch.Fill };
     }
 
     private void StartText(Point p)

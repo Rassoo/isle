@@ -8,6 +8,36 @@ namespace Isle.Core;
 /// <summary>The picture Explorer shows for a file (first frame of a video, a document's page…).</summary>
 public static class ShellThumbnail
 {
+    private static readonly System.Collections.Concurrent.BlockingCollection<(string Path, int Size, Action<BitmapSource> Done, System.Windows.Threading.Dispatcher D)> Queue = new();
+    private static Thread _worker;
+
+    /// <summary>
+    /// The picture, made on a background thread of its own (one at a time); <paramref name="done"/> runs back on the
+    /// UI thread. Explorer's thumbnail makers can be slow — never on the UI thread.
+    /// </summary>
+    public static void GetAsync(string path, int size, Action<BitmapSource> done)
+    {
+        var d = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+        lock (Queue)
+        {
+            if (_worker == null)
+            {
+                _worker = new Thread(() =>
+                {
+                    foreach (var job in Queue.GetConsumingEnumerable())
+                    {
+                        BitmapSource bmp = null;
+                        try { bmp = Get(job.Path, job.Size); } catch { }
+                        job.D.InvokeAsync(() => job.Done(bmp), System.Windows.Threading.DispatcherPriority.Background);
+                    }
+                }) { IsBackground = true, Name = "Isle thumbnails", Priority = ThreadPriority.BelowNormal };
+                _worker.SetApartmentState(ApartmentState.STA);
+                _worker.Start();
+            }
+        }
+        Queue.Add((path, size, done, d));
+    }
+
     public static BitmapSource Get(string path, int size)
     {
         IntPtr hbmp = IntPtr.Zero;

@@ -389,6 +389,13 @@ public class MediaService
                 Title = props?.Title;
                 Artist = props?.Artist;
                 Album = props?.AlbumTitle;
+                // Apple Music for Windows sends "Artist — Album" as the artist and leaves the album empty
+                if (Artist != null && (AppId ?? "").Contains("AppleMusic", StringComparison.OrdinalIgnoreCase) && Artist.Contains(" — "))
+                {
+                    var parts = Artist.Split(" — ", 2);
+                    Artist = parts[0].Trim();
+                    if (string.IsNullOrEmpty(Album)) Album = parts[1].Trim();
+                }
                 // the new song's name right away; its cover follows a moment later
                 Changed?.Invoke();
 
@@ -427,6 +434,7 @@ public class MediaService
                 {
                     var pp = await x.TryGetMediaPropertiesAsync();
                     t = pp?.Title; a = pp?.Artist;
+                    if (a != null && x.SourceAppUserModelId.Contains("AppleMusic", StringComparison.OrdinalIgnoreCase) && a.Contains(" — ")) a = a.Split(" — ", 2)[0].Trim();
                     cover = await CoverFor(x.SourceAppUserModelId + "|" + t, pp?.Thumbnail);
                 }
                 catch { }

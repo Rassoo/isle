@@ -40,8 +40,22 @@ public sealed class MouseBridge : IDisposable
             _threadId = GetCurrentThreadId();
             using (var me = Process.GetCurrentProcess())
                 _hook = SetWindowsHookEx(14 /*WH_MOUSE_LL*/, _proc, GetModuleHandle(me.MainModule?.ModuleName), 0);
+            // Raw mouse movement too. Where a smaller screen ends, Windows keeps the pointer at the edge and the hook
+            // never sees it "leave" — but the mouse still reports the push. That push is what crosses the gap.
+            _sink = CreateWindowEx(0, "Message", null, 0, 0, 0, 0, 0, new IntPtr(-3) /*HWND_MESSAGE*/, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            if (_sink != IntPtr.Zero)
+            {
+                var dev = new RAWINPUTDEVICE { usUsagePage = 1, usUsage = 2, dwFlags = 0x100 /*RIDEV_INPUTSINK*/, hwndTarget = _sink };
+                RegisterRawInputDevices(new[] { dev }, 1, (uint)Marshal.SizeOf<RAWINPUTDEVICE>());
+            }
             ready.Set();
-            while (GetMessage(out var msg, IntPtr.Zero, 0, 0) > 0) { TranslateMessage(ref msg); DispatchMessage(ref msg); }
+            while (GetMessage(out var msg, IntPtr.Zero, 0, 0) > 0)
+            {
+                if (msg.message == 0x00FF /*WM_INPUT*/) { try { OnRaw(msg.lParam); } catch { } }
+                TranslateMessage(ref msg); DispatchMessage(ref msg);
+            }
+            if (_sink != IntPtr.Zero) DestroyWindow(_sink);
+            _sink = IntPtr.Zero;
             if (_hook != IntPtr.Zero) UnhookWindowsHookEx(_hook);
             _hook = IntPtr.Zero;
         }) { IsBackground = true, Name = "Isle mouse bridge", Priority = ThreadPriority.Highest };
@@ -76,6 +90,41 @@ public sealed class MouseBridge : IDisposable
     }
 
     private Native.MonitorInfo _lastMon;
+    private IntPtr _sink;
+    private readonly byte[] _raw = new byte[64];
+    private int _pushX, _pushY;
+
+    /// <summary>
+    /// One raw mouse movement. If the pointer sits on an edge where Windows won't let it through (no screen right there,
+    /// but there is one further along that side) and the mouse keeps pushing that way, take it across by proportion.
+    /// </summary>
+    private void OnRaw(IntPtr hRaw)
+    {
+        if (_mons.Count < 2) return;
+        uint size = (uint)_raw.Length;
+        if (GetRawInputData(hRaw, 0x10000003 /*RID_INPUT*/, _raw, ref size, (uint)(8 + IntPtr.Size * 2)) == unchecked((uint)-1)) return;
+        if (BitConverter.ToUInt32(_raw, 0) != 0) return;                 // not a mouse
+        int hdr = 8 + IntPtr.Size * 2;
+        if ((BitConverter.ToUInt16(_raw, hdr) & 1) != 0) return;         // absolute (tablet, remote desktop): not a push
+        int dx = BitConverter.ToInt32(_raw, hdr + 12), dy = BitConverter.ToInt32(_raw, hdr + 16);
+        if (dx == 0 && dy == 0) return;
+        if (!GetCursorPos(out var c)) return;
+        var a = At(c.X, c.Y);
+        if (a == null) return;
+        // how far the mouse pushed beyond the edge it's resting on (resets as soon as it moves away)
+        _pushX = dx > 0 && c.X >= a.Right - 1 ? Math.Max(0, _pushX) + dx : dx < 0 && c.X <= a.Left ? Math.Min(0, _pushX) + dx : 0;
+        _pushY = dy > 0 && c.Y >= a.Bottom - 1 ? Math.Max(0, _pushY) + dy : dy < 0 && c.Y <= a.Top ? Math.Min(0, _pushY) + dy : 0;
+        POINT beyond;
+        if (Math.Abs(_pushX) >= 4) beyond = new POINT { X = _pushX > 0 ? a.Right : a.Left - 1, Y = c.Y };
+        else if (Math.Abs(_pushY) >= 4) beyond = new POINT { X = c.X, Y = _pushY > 0 ? a.Bottom : a.Top - 1 };
+        else return;
+        _pushX = _pushY = 0;
+        if (At(beyond.X, beyond.Y) != null) return;                      // a screen right there: Windows crosses by itself
+        if (!Bridge(a, beyond, out var dest)) return;                     // nothing on that side at all
+        SetCursorPos(dest.X, dest.Y);
+        _last = dest; _haveLast = true;
+        _lastMon = At(dest.X, dest.Y);
+    }
 
     private IntPtr Hook(int code, IntPtr wParam, IntPtr lParam)
     {
@@ -160,4 +209,9 @@ public sealed class MouseBridge : IDisposable
     [DllImport("user32.dll")] private static extern IntPtr DispatchMessage(ref MSG msg);
     [DllImport("user32.dll")] private static extern bool PostThreadMessage(uint thread, uint msg, IntPtr w, IntPtr l);
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    [StructLayout(LayoutKind.Sequential)] private struct RAWINPUTDEVICE { public ushort usUsagePage, usUsage; public uint dwFlags; public IntPtr hwndTarget; }
+    [DllImport("user32.dll")] private static extern bool RegisterRawInputDevices(RAWINPUTDEVICE[] devices, uint count, uint size);
+    [DllImport("user32.dll")] private static extern uint GetRawInputData(IntPtr hRaw, uint command, byte[] data, ref uint size, uint headerSize);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr CreateWindowEx(int exStyle, string cls, string name, int style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr inst, IntPtr param);
+    [DllImport("user32.dll")] private static extern bool DestroyWindow(IntPtr hwnd);
 }
